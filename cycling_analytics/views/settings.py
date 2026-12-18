@@ -1,59 +1,109 @@
 from __future__ import annotations
-from nicegui import ui
+from datetime import datetime, timedelta
+from nicegui import run, ui
 from config import Settings
-from services import effective_ftp, effective_max_hr, get_db
-from views.kit import frame
+from data.connectors.intervals import IntervalsConnector
+from data.connectors.strava import StravaConnector
+from data.synchronization import refresh_profile
+from services import athlete_profile, athlete_settings, effective_ftp, effective_max_hr, get_db
+from views.kit import frame, tab_set
 
-FIELDS = {
-    "Athlete (optional, used for W/kg, physics and zones)": [
-        ("rider_weight_kg", "Rider weight (kg)", 0.5), ("bike_weight_kg", "Bike incl. all components (kg)", 0.1), ("equipment_weight_kg", "Extra equipment (kg)", 0.1),
-        ("ftp_w", "FTP (W), blank = estimate from indoor data", 1), ("max_hr", "Maximum HR (bpm), blank = highest on record", 1), ("rest_hr", "Resting HR (bpm)", 1)],
-    "Terrain profile": [
-        ("asc_thr", "Ascending above (%)", 0.1), ("desc_thr", "Descending below (%)", 0.1), ("false_flat_min", "False flat from (%)", 0.1),
-        ("grad_window_m", "Gradient window (m)", 10), ("elev_smooth_m", "Elevation smoothing (m)", 10), ("terrain_min_section_m", "Merge terrain sections shorter than (m)", 50)],
-    "Climb detection": [
-        ("climb_min_len_m", "Minimum length (m)", 50), ("climb_min_grad", "Minimum average gradient (%)", 0.1),
-        ("climb_min_gain_m", "Minimum elevation gain (m)", 1), ("climb_merge_gap_m", "Merge gaps up to (m)", 25)],
-    "Indoor profile": [("indoor_min_section_s", "Merge intensity sections shorter than (s)", 15)],
-    "Power model": [("min_segment_s", "Minimum climb duration for an estimate (s)", 15)],
-    "Physics assumptions (assumed, not measured)": [
-        ("crr", "Rolling resistance Crr", 0.0005), ("cda", "CdA (m²)", 0.01), ("drivetrain_eff", "Drivetrain efficiency", 0.005),
-        ("wind_ms", "Headwind (m/s, + head / − tail)", 0.5), ("air_density", "Air density (kg/m³)", 0.01)],
-}
-OPTIONAL = {"rider_weight_kg", "bike_weight_kg", "equipment_weight_kg", "ftp_w", "max_hr", "rest_hr"}
+PHYSICS = [("crr", "Rolling resistance Crr", 0.0005), ("cda", "CdA (m²)", 0.01), ("drivetrain_eff", "Drivetrain efficiency", 0.005),
+           ("wind_ms", "Headwind (m/s, + head / − tail)", 0.5), ("air_density", "Air density (kg/m³)", 0.01)]
+
+
+def _profile_age_ok(prof: dict, hours: int = 6) -> bool:
+    try:
+        return datetime.now() - datetime.strptime(prof["fetched_at"], "%Y-%m-%d %H:%M") < timedelta(hours=hours)
+    except (KeyError, ValueError):
+        return False
 
 
 @ui.page("/settings")
-def settings():
+async def settings():
     db = get_db()
     s = db.load_settings()
-    inputs = {}
+    icu = IntervalsConnector()
+    prof = athlete_profile(db)
+    if icu.configured() and not _profile_age_ok(prof):
+        try:
+            await run.io_bound(refresh_profile, db)
+        except Exception as e:                                   # offline or bad key: keep the cached value
+            ui.notify(f"Could not read FTP / max HR from Intervals.icu: {e}", type="warning", multi_line=True)
+        prof = athlete_profile(db)
+    state = {"tab": "athlete"}
     with frame("Settings"):
         ui.label("Settings").classes("text-2xl font-bold")
-        ui.label("Every assumption is editable. Optional athlete values can stay empty.").classes("text-slate-600 -mt-3")
-        for title, fields in FIELDS.items():
+        ui.label("Segmentation of terrain and climbs is adjusted per ride in the Activities sidebar. Optional values can stay empty.").classes("text-slate-600 -mt-3")
+        panels = tab_set([("athlete", "Athlete", "person"), ("model", "Power model", "query_stats"), ("physics", "Physics assumptions", "science"),
+                          ("data", "Data sources", "cloud_sync")], state)
+        with panels["athlete"]:
             with ui.card().classes("w-full shadow-none border"):
-                ui.label(title).classes("font-semibold")
+                ui.label("Athlete").classes("font-semibold")
+                ui.label("Used for W/kg, the physics check, training zones and TSS.").classes("text-xs text-slate-500 -mt-2")
                 with ui.row().classes("w-full gap-4"):
-                    for key, label, step in fields:
-                        inputs[key] = ui.number(label, value=getattr(s, key), step=step, format="%g").classes("w-64").props("outlined dense clearable" if key in OPTIONAL else "outlined dense")
-        with ui.card().classes("w-full shadow-none border"):
-            ui.label("Power model choice").classes("font-semibold")
-            with ui.row().classes("gap-4"):
-                model = ui.select({"auto": "auto (best validated)", "linear": "A · Linear", "spline": "B · Spline", "duration_aware": "C · Duration-aware"}, value=s.model, label="Estimation model").classes("w-64").props("outlined dense")
-                days = ui.select([14, 30, 60, 90], value=s.calibration_days if s.calibration_days in (14, 30, 60, 90) else 30, label="Calibration window (days)").classes("w-64").props("outlined dense")
-                hrs = ui.select([30, 60, 120, 180], value=s.hr_smooth_s if s.hr_smooth_s in (30, 60, 120, 180) else 60, label="HR smoothing (s)").classes("w-64").props("outlined dense")
-                pws = ui.select([30, 60, 120, 180], value=s.power_smooth_s if s.power_smooth_s in (30, 60, 120, 180) else 60, label="Power smoothing (s)").classes("w-64").props("outlined dense")
-        ftp, ftp_src = effective_ftp(db, s)
-        hrm, hr_src = effective_max_hr(db, s)
-        ui.label(f"Currently used: FTP {ftp or 'unknown'} W ({ftp_src}); max HR {round(hrm) if hrm else 'unknown'} bpm ({hr_src}).").classes("text-sm text-slate-500")
+                    rider = ui.number("Rider weight (kg)", value=s.rider_weight_kg, step=0.5, format="%g").classes("w-64").props("outlined dense clearable")
+                    bike = ui.number("Bike + equipment (kg)", value=(s.bike_weight_kg or 0) + (s.equipment_weight_kg or 0) or None, step=0.1, format="%g").classes("w-64").props(
+                        "outlined dense clearable")
+                    ftp = ui.number("FTP (W)", value=s.ftp_w or prof.get("ftp"), step=1, format="%g").classes("w-64").props("outlined dense clearable")
+                    max_hr = ui.number("Maximum HR (bpm)", value=s.max_hr or prof.get("max_hr"), step=1, format="%g").classes("w-64").props("outlined dense clearable")
+                if prof.get("ftp") or prof.get("max_hr"):
+                    ui.label(f"Intervals.icu: FTP {prof.get('ftp') or '–'} W, max HR {prof.get('max_hr') or '–'} bpm (read {prof.get('fetched_at', 'never')}). "
+                             "Leave the values as they are to keep following Intervals.icu; type a different value to override it.").classes("text-sm text-slate-500")
+                else:
+                    ui.label("FTP and max HR are not available from Intervals.icu yet (add the API key to .env and press Synchronize). Until then FTP is estimated from your "
+                             "indoor rides and max HR is the highest on record.").classes("text-sm text-amber-700")
+                ftp_now, ftp_src = effective_ftp(db, s)
+                hr_now, hr_src = effective_max_hr(db, s)
+                ui.label(f"Currently used: FTP {round(ftp_now) if ftp_now else 'unknown'} W ({ftp_src}); max HR {round(hr_now) if hr_now else 'unknown'} bpm ({hr_src}).").classes(
+                    "text-sm text-slate-500")
+        with panels["model"]:
+            with ui.card().classes("w-full shadow-none border"):
+                ui.label("Outdoor power estimate").classes("font-semibold")
+                with ui.row().classes("gap-4"):
+                    model = ui.select({"auto": "auto (best validated)", "linear": "A · Linear", "spline": "B · Spline", "duration_aware": "C · Duration-aware"}, value=s.model,
+                                      label="Estimation model").classes("w-64").props("outlined dense")
+                    days = ui.select([14, 30, 60, 90], value=s.calibration_days if s.calibration_days in (14, 30, 60, 90) else 30, label="Calibration window (days)").classes(
+                        "w-64").props("outlined dense")
+                    hrs = ui.select([30, 60, 120, 180], value=s.hr_smooth_s if s.hr_smooth_s in (30, 60, 120, 180) else 60, label="HR smoothing (s)").classes("w-64").props("outlined dense")
+                    pws = ui.select([30, 60, 120, 180], value=s.power_smooth_s if s.power_smooth_s in (30, 60, 120, 180) else 60, label="Power smoothing (s)").classes(
+                        "w-64").props("outlined dense")
+                    min_seg = ui.number("Minimum climb duration for an estimate (s)", value=s.min_segment_s, step=15, format="%g").classes("w-64").props("outlined dense")
+        phys = {}
+        with panels["physics"]:
+            with ui.card().classes("w-full shadow-none border"):
+                ui.label("Physics assumptions (assumed, not measured)").classes("font-semibold")
+                with ui.row().classes("w-full gap-4"):
+                    for key, label, step in PHYSICS:
+                        phys[key] = ui.number(label, value=getattr(s, key), step=step, format="%g").classes("w-64").props("outlined dense")
+        with panels["data"]:
+            _data_sources(db, icu, prof)
 
         def save():
-            d = s.to_dict()
-            for k, w in inputs.items():
-                v = w.value
-                d[k] = (float(v) if v not in (None, "", 0) else None) if k in OPTIONAL else float(v if v is not None else d[k])
-            d.update(model=model.value, calibration_days=int(days.value), hr_smooth_s=int(hrs.value), power_smooth_s=int(pws.value), min_segment_s=int(d["min_segment_s"]))
+            d = athlete_settings(s, athlete_profile(db), rider.value, bike.value, ftp.value, max_hr.value)
+            d.update({k: float(w.value if w.value is not None else d[k]) for k, w in phys.items()})
+            d.update(model=model.value, calibration_days=int(days.value), hr_smooth_s=int(hrs.value), power_smooth_s=int(pws.value),
+                     min_segment_s=int(min_seg.value if min_seg.value is not None else d["min_segment_s"]))
             db.save_settings(Settings.from_dict(d))
             ui.notify("Settings saved", type="positive")
         ui.button("Save settings", icon="save", on_click=save).props("no-caps")
+
+
+def _data_sources(db, icu: IntervalsConnector, prof: dict):
+    strava = StravaConnector(db)
+    with ui.card().classes("w-full shadow-none border"):
+        ui.label("Connections").classes("font-semibold")
+        for name, ok, hint in (("Intervals.icu", icu.configured(), "INTERVALS_ICU_API_KEY and INTERVALS_ICU_ATHLETE_ID in .env"),
+                               ("Strava", strava.configured(), "STRAVA_CLIENT_ID, STRAVA_CLIENT_SECRET and STRAVA_REFRESH_TOKEN in .env")):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("check_circle" if ok else "radio_button_unchecked", color="positive" if ok else "grey")
+                ui.label(f"{name}: " + ("connected" if ok else f"not configured ({hint})"))
+        ui.label(f"Last synchronized: {db.get_meta('last_sync', 'never')}").classes("text-sm text-slate-500")
+        if icu.configured():
+            async def refresh():
+                try:
+                    await run.io_bound(refresh_profile, db)
+                    ui.notify("FTP and max HR updated from Intervals.icu. Reload the page to see them.", type="positive")
+                except Exception as e:
+                    ui.notify(f"Intervals.icu: {e}", type="negative", multi_line=True)
+            ui.button("Refresh FTP & max HR from Intervals.icu", icon="sync", on_click=refresh).props("no-caps outline")

@@ -91,3 +91,11 @@ def test_dashboard_stats(tmp_path):
     assert fitness_curve(a.head(3)) is None
     z, txt, weeks = calendar_grid(a, weeks=12)
     assert z.shape == (7, 12) and np.isfinite(z).sum() <= 29 and len(weeks) == 12
+
+
+def test_timeseries_figure_only_draws_channels_the_ride_has():
+    from visualization.activity_charts import timeseries_figure
+    df = pd.DataFrame({"time": np.arange(100), "watts": np.full(100, 150.0)})                       # indoor ride recorded without a heart-rate strap
+    fig = timeseries_figure(df, 185, True)
+    assert [t.name for t in fig.data] == ["watts"]
+    assert len(timeseries_figure(pd.DataFrame({"time": np.arange(10)}), 185, False).data) == 0    # nothing to draw is not an error

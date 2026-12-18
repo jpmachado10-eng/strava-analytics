@@ -5,6 +5,16 @@ import pandas as pd
 from .base import MissingCredentials, RIDE_TYPES, STREAM_COLS, get_json
 
 BASE = "https://intervals.icu/api/v1"
+# bookkeeping categories (eFTP changes, fitness resets, season markers) are not calendar entries worth showing
+EVENT_CATEGORIES = {"WORKOUT", "RACE_A", "RACE_B", "RACE_C", "NOTE", "PLAN", "HOLIDAY", "SICK", "INJURED", "TARGET"}
+
+
+def parse_profile(sport_settings: list[dict]) -> dict:
+    """FTP and max HR for cycling from Intervals.icu sport settings (the entry whose types include a ride type)."""
+    rides = [s for s in sport_settings or [] if set(s.get("types") or []) & RIDE_TYPES]
+    pick = next((s for s in rides if s.get("ftp")), rides[0] if rides else {})
+    return {"ftp": pick.get("ftp") or None, "indoor_ftp": pick.get("indoor_ftp") or None,
+            "max_hr": pick.get("max_hr") or None, "lthr": pick.get("lthr") or None}
 
 
 class IntervalsConnector:
@@ -44,6 +54,34 @@ class IntervalsConnector:
             "training_load": r.get("icu_training_load"),
             "raw": json.dumps({"strava_id": r.get("strava_id")}),
         }
+
+    # calendar events (planned workouts, races, notes...) ---------------------------------------------------------
+    def list_events(self, oldest: str, newest: str) -> list[dict]:
+        rows = self._get(f"/athlete/{self.athlete}/events", oldest=oldest[:10], newest=newest[:10])
+        return [e for e in (self.normalize_event(r) for r in rows) if e]
+
+    @staticmethod
+    def normalize_event(r: dict) -> dict | None:
+        if r.get("category") not in EVENT_CATEGORIES or not r.get("start_date_local"):
+            return None
+        paired = r.get("paired_activity_id")
+        return {
+            "uid": f"intervals:{r['id']}", "start_local": str(r["start_date_local"])[:19],
+            "end_local": str(r["end_date_local"])[:19] if r.get("end_date_local") else None,
+            "category": r["category"], "type": r.get("type"), "name": r.get("name"), "description": r.get("description"),
+            "duration_s": r.get("moving_time") or r.get("time_target"),
+            "distance_m": r.get("distance") or r.get("distance_target"),
+            "load": r.get("icu_training_load") or r.get("load_target"),
+            "indoor": int(bool(r.get("indoor"))), "paired_activity": f"intervals:{paired}" if paired else None,
+        }
+
+    # athlete profile (FTP, max HR) --------------------------------------------------------------------------------
+    def athlete_profile(self) -> dict:
+        try:
+            settings = self._get(f"/athlete/{self.athlete}/sport-settings")
+        except Exception:                      # older API shape: the settings are embedded in the athlete record
+            settings = self._get(f"/athlete/{self.athlete}").get("sportSettings", [])
+        return parse_profile(settings)
 
     def fetch_streams(self, source_id: str) -> pd.DataFrame | None:
         payload = self._get(f"/activity/{source_id}/streams.json", types=",".join(STREAM_COLS))

@@ -75,14 +75,35 @@ def ride_outdoor_metrics(db, uid: str, cfg, max_hr) -> dict | None:
         df = db.load_streams(uid)
         p = prepare_profile(df, cfg) if df is not None else None
         return outdoor_metrics(p, detect_climbs(p, cfg), max_hr) if p is not None else None
-    sig = f"{cfg.asc_thr}|{cfg.desc_thr}|{cfg.false_flat_min}|{cfg.grad_window_m}|{cfg.elev_smooth_m}|{cfg.terrain_min_section_m}|{cfg.climb_min_len_m}|{cfg.climb_min_grad}|{round(max_hr or 0)}"
+    sig = "|".join(str(x) for x in (cfg.asc_thr, cfg.desc_thr, cfg.false_flat_min, cfg.grad_window_m, cfg.elev_smooth_m, cfg.terrain_min_section_m,
+                                    cfg.climb_min_len_m, cfg.climb_min_grad, cfg.climb_min_gain_m, cfg.climb_merge_gap_m, round(max_hr or 0)))
     return _cached(db, f"om:{uid}", sig, f)
 
 
 # ---------------------------------------------------------------- derived athlete parameters
+def athlete_profile(db) -> dict:
+    """FTP / max HR cached from Intervals.icu at the last sync (empty when never fetched)."""
+    raw = db.get_meta("athlete_profile")
+    return json.loads(raw) if raw else {}
+
+
+def athlete_settings(s, prof: dict, rider, bike, ftp, max_hr) -> dict:
+    """Settings dict for the athlete fields. FTP / max HR equal to the Intervals.icu value are stored as 'follow Intervals.icu' (None),
+    so a later change in Intervals.icu is picked up automatically; anything else is a manual override."""
+    def own(v, from_intervals):
+        return float(v) if v not in (None, "", 0) and not (from_intervals and float(v) == float(from_intervals)) else None
+    d = s.to_dict()
+    d.update(rider_weight_kg=float(rider) if rider not in (None, "", 0) else None, bike_weight_kg=float(bike) if bike not in (None, "", 0) else None,
+             equipment_weight_kg=None, ftp_w=own(ftp, prof.get("ftp")), max_hr=own(max_hr, prof.get("max_hr")))
+    return d
+
+
 def effective_ftp(db, cfg, days: int = 90) -> tuple[float | None, str]:
     if cfg.ftp_w:
         return cfg.ftp_w, "set in Settings"
+    p = athlete_profile(db)
+    if p.get("ftp"):
+        return float(p["ftp"]), "from Intervals.icu"
     since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00")
     best = 0.0
     for a in db.indoor_with_streams(since, "2999-01-01T00:00:00"):
@@ -95,6 +116,9 @@ def effective_ftp(db, cfg, days: int = 90) -> tuple[float | None, str]:
 def effective_max_hr(db, cfg, days: int = 180) -> tuple[float | None, str]:
     if cfg.max_hr:
         return cfg.max_hr, "set in Settings"
+    p = athlete_profile(db)
+    if p.get("max_hr"):
+        return float(p["max_hr"]), "from Intervals.icu"
     a = pd.DataFrame(db.all_activities())
     if a.empty or a["max_hr"].dropna().empty:
         return None, "unknown"

@@ -16,7 +16,11 @@ CREATE TABLE IF NOT EXISTS activities(
   has_streams INTEGER DEFAULT 0, duplicate_of TEXT, raw TEXT);
 CREATE TABLE IF NOT EXISTS streams(uid TEXT PRIMARY KEY, data BLOB);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS events(
+  uid TEXT PRIMARY KEY, start_local TEXT NOT NULL, end_local TEXT, category TEXT, type TEXT, name TEXT, description TEXT,
+  duration_s REAL, distance_m REAL, load REAL, indoor INTEGER, paired_activity TEXT);
 """
+EVENT_COLS = ["start_local", "end_local", "category", "type", "name", "description", "duration_s", "distance_m", "load", "indoor", "paired_activity"]
 UPSERT_COLS = ["source", "source_id", "name", "start_local", "sport", "is_indoor", "duration_s",
                "distance_m", "elevation_gain_m", "avg_hr", "max_hr", "avg_power", "np_power",
                "avg_speed_ms", "max_speed_ms", "training_load", "raw"]
@@ -100,6 +104,18 @@ class Database:
         if not r:
             return None
         return pd.read_csv(io.BytesIO(gzip.decompress(r["data"])))
+
+    # calendar events --------------------------------------------------------------------------------------------
+    def replace_events(self, events: list[dict], oldest: str, newest: str) -> None:
+        """Replace every cached event that starts in [oldest, newest] so events deleted upstream disappear too."""
+        with self._conn() as c:
+            c.execute("DELETE FROM events WHERE start_local>=? AND start_local<=?", (oldest, newest))
+            c.executemany(f"INSERT OR REPLACE INTO events(uid,{','.join(EVENT_COLS)}) VALUES(?,{','.join('?' * len(EVENT_COLS))})",
+                          [[e["uid"], *[e.get(k) for k in EVENT_COLS]] for e in events])
+
+    def list_events(self, oldest: str, newest: str) -> list[dict]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("SELECT * FROM events WHERE start_local>=? AND start_local<=? ORDER BY start_local", (oldest, newest))]
 
     # meta / settings ----------------------------------------------------------
     def get_meta(self, key: str, default=None):

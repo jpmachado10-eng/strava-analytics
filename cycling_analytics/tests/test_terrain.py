@@ -64,3 +64,22 @@ def test_figure_draws_one_polygon_per_section_and_covers_the_whole_profile(cfg):
     for t in polys:                                                          # each polygon stays inside its own section
         x = [v for v in t.x if v is not None]
         assert max(x) - min(x) < p["dist_m"].iloc[-1] / 1000 * 0.9
+
+
+def test_terrain_sections_table_tiles_the_ride_in_km(cfg):
+    from analytics.terrain import terrain_sections
+    p = prepare_profile(make_streams([(1500, 0, 8), (2500, 5, 5), (1500, -4, 10)]), cfg)
+    secs = terrain_sections(p)
+    assert secs[0]["start_km"] == 0 and abs(secs[-1]["end_km"] - p["dist_m"].iloc[-1] / 1000) < 0.02
+    assert all(abs(secs[i]["end_km"] - secs[i + 1]["start_km"]) < 1e-9 for i in range(len(secs) - 1))
+    climb = max(secs, key=lambda s: s["elev_delta_m"])
+    assert climb["terrain"] == "Ascending" and 4.5 < climb["avg_grade"] < 5.5 and 2.2 < climb["length_km"] < 2.8
+    assert climb["avg_speed_kmh"] is not None and abs(climb["avg_speed_kmh"] - 18) < 3
+
+
+def test_gradient_distribution_covers_all_distance(cfg):
+    from visualization.activity_charts import gradient_distribution
+    p = prepare_profile(make_streams([(1500, 0, 8), (2500, 5, 5), (1500, -4, 10)]), cfg)
+    fig = gradient_distribution(p, cfg)
+    assert abs(sum(fig.data[0].y) - len(p) * 0.01) < 1e-6
+

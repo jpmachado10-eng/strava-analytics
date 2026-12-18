@@ -48,6 +48,25 @@ def sections(profile: pd.DataFrame) -> list[tuple[str, int, int]]:
     return [(str(t[a]), int(a), int(b - 1)) for a, b in zip(starts, ends)]
 
 
+def terrain_sections(p: pd.DataFrame) -> list[dict]:
+    """One row per contiguous terrain section: where it is, how long and steep, and how the rider did on it."""
+    step = float(p["dist_m"].iloc[1] - p["dist_m"].iloc[0])
+    out = []
+    for terrain, i0, i1 in sections(p):
+        j = min(i1 + 1, len(p) - 1)               # include the boundary so consecutive sections tile the ride
+        length = (j - i0) * step
+        delta = float(p["alt_s"].iloc[j] - p["alt_s"].iloc[i0])
+        dur = None
+        if "time_s" in p and np.isfinite(p["time_s"].iloc[j]) and np.isfinite(p["time_s"].iloc[i0]):
+            dur = float(p["time_s"].iloc[j] - p["time_s"].iloc[i0])
+        hr = p["hr"].iloc[i0:j + 1] if "hr" in p else None
+        out.append({"id": len(out) + 1, "terrain": terrain, "start_km": float(p["dist_m"].iloc[i0]) / 1000, "end_km": float(p["dist_m"].iloc[j]) / 1000,
+                    "length_km": length / 1000, "elev_delta_m": delta, "avg_grade": delta / length * 100 if length else 0.0,
+                    "duration_s": dur, "avg_speed_kmh": length / dur * 3.6 if dur else None,
+                    "avg_hr": float(hr.mean()) if hr is not None and hr.notna().any() else None})
+    return out
+
+
 def _interp(xg, x, y):
     ok = np.isfinite(y)
     return np.interp(xg, x[ok], y[ok], left=np.nan, right=np.nan) if ok.sum() > 1 else np.full(len(xg), np.nan)

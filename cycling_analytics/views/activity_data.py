@@ -1,23 +1,52 @@
 """Loads and computes everything for one ride (runs in a worker thread, no UI code)."""
 from __future__ import annotations
 import json
+from datetime import datetime, timedelta
 import pandas as pd
 from analytics import power_curve
 from analytics.climb_detection import detect_climbs
 from analytics.indoor_segments import segment_indoor
 from analytics.power_model import estimate_climb, to_1hz
 from analytics.ride_metrics import indoor_metrics, outdoor_metrics
-from analytics.terrain import prepare_profile
+from analytics.terrain import prepare_profile, terrain_sections
 from data.connectors.intervals import IntervalsConnector
 from data.connectors.strava import StravaConnector
 from data.preprocessing import clean_streams
 from services import calibration_for, effective_ftp, effective_max_hr, get_db
 
 
-def load_ride(uid: str) -> dict:
-    db, cfg = get_db(), get_db().load_settings()
+def list_rows(db, kind: str = "All", days: int | None = None, query: str = "", with_streams: bool = False) -> list[dict]:
+    """Table rows for the Activities list, newest first. Duplicates across sources are hidden."""
+    cutoff = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%dT00:00:00") if days else ""
+    q = query.strip().lower()
+    rows = []
+    for a in sorted(db.all_activities(), key=lambda a: a["start_local"] or "", reverse=True):
+        if a["duplicate_of"] or not a["start_local"] or a["start_local"] < cutoff:
+            continue
+        if kind != "All" and bool(a["is_indoor"]) != (kind == "Indoor"):
+            continue
+        if with_streams and not a["has_streams"]:
+            continue
+        if q and q not in f"{a['name'] or ''} {a['sport'] or ''} {a['start_local'][:10]}".lower():
+            continue
+        dt = datetime.fromisoformat(a["start_local"])
+        num = lambda k, f=1, nd=0: None if not a.get(k) else round(a[k] * f, nd)
+        rows.append({"uid": a["uid"], "when": f"{dt:%Y-%m-%d %H:%M}", "day": f"{dt:%a}", "name": a["name"] or "Ride",
+                     "kind": "Indoor" if a["is_indoor"] else "Outdoor", "sport": a["sport"] or "", "km": num("distance_m", 0.001, 1),
+                     "dur_s": a["duration_s"] or None, "elev": None if a["is_indoor"] else num("elevation_gain_m"),
+                     "speed": num("avg_speed_ms", 3.6, 1), "avg_hr": num("avg_hr"), "max_hr": num("max_hr"),
+                     "avg_power": num("avg_power"), "np": num("np_power"), "load": num("training_load"),
+                     "source": a["source"], "streams": "✓" if a["has_streams"] else ""})
+    return rows
+
+
+def load_ride(uid: str, cfg=None) -> dict:
+    """`cfg` overrides the saved settings for this view only (sidebar 'Apply'); nothing derived from it is persisted."""
+    db = get_db()
+    custom = cfg is not None
+    cfg = cfg or db.load_settings()
     act = db.get_activity(uid)
-    res = {"act": act, "cfg": cfg, "indoor": bool(act["is_indoor"]), "note": None}
+    res = {"act": act, "cfg": cfg, "custom": custom, "indoor": bool(act["is_indoor"]), "note": None}
     streams = db.load_streams(uid)
     if streams is None:
         conn = IntervalsConnector() if act["source"] == "intervals" else StravaConnector(db)
@@ -54,7 +83,7 @@ def load_ride(uid: str) -> dict:
         res["climbs"] = []
         return res
     climbs = detect_climbs(profile, cfg)
-    res["climbs"], res["terrain"] = climbs, outdoor_metrics(profile, climbs, hrmax)
+    res["climbs"], res["terrain"], res["sections"] = climbs, outdoor_metrics(profile, climbs, hrmax), terrain_sections(profile)
     res["hr1hz"], res["estimates"], res["cal"], res["cal_error"] = s, {}, None, None
     if climbs:
         state = calibration_for(act["start_local"], cfg)
@@ -66,7 +95,7 @@ def load_ride(uid: str) -> dict:
                 if pd.notna(t0) and pd.notna(t1):
                     res["estimates"][c["climb_id"]] = estimate_climb(state[1], s, t0, t1, c, cfg)
             ok = [(c, res["estimates"][c["climb_id"]]) for c in climbs if res["estimates"].get(c["climb_id"], {}).get("status") == "estimated"]
-            if ok:
+            if ok and not custom:
                 tot = sum(e["est_w"] * (c["t1"] - c["t0"]) for c, e in ok) / sum(c["t1"] - c["t0"] for c, _ in ok)
                 db.set_meta(f"est:{uid}", json.dumps({"avg_w": tot, "n": len(ok)}))
         else:

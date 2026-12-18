@@ -74,3 +74,54 @@ def test_defaults_include_weights_and_stored_nulls_do_not_override_them(tmp_path
     db.set_meta("settings", json.dumps({"rider_weight_kg": None, "bike_weight_kg": None, "max_hr": None, "asc_thr": 3.0}))
     r = db.load_settings()
     assert r.rider_weight_kg == 82.0 and r.bike_weight_kg == 8.5 and r.asc_thr == 3.0 and r.max_hr is None
+
+
+def test_profile_parsing_picks_the_cycling_sport_settings():
+    from data.connectors.intervals import parse_profile
+    p = parse_profile([{"types": ["Run"], "ftp": None, "max_hr": 190}, {"types": ["VirtualRide", "Ride"], "ftp": 251, "indoor_ftp": 245, "max_hr": 186, "lthr": 170}])
+    assert p == {"ftp": 251, "indoor_ftp": 245, "max_hr": 186, "lthr": 170}
+    assert parse_profile([{"types": ["Run"], "ftp": 300}]) == {"ftp": None, "indoor_ftp": None, "max_hr": None, "lthr": None}
+
+
+def test_ftp_and_max_hr_default_to_intervals_unless_overridden(tmp_path):
+    from services import effective_ftp, effective_max_hr
+    db = Database(tmp_path / "t.db")
+    db.set_meta("athlete_profile", json.dumps({"ftp": 251, "max_hr": 186, "fetched_at": "2026-12-01 08:00"}))
+    assert effective_ftp(db, Settings()) == (251.0, "from Intervals.icu") and effective_max_hr(db, Settings()) == (186.0, "from Intervals.icu")
+    assert effective_ftp(db, Settings(ftp_w=240))[0] == 240 and effective_max_hr(db, Settings(max_hr=190))[0] == 190
+
+
+def test_saving_the_intervals_value_keeps_following_intervals():
+    from services import athlete_settings
+    prof = {"ftp": 251, "max_hr": 186}
+    d = athlete_settings(Settings(equipment_weight_kg=1.5), prof, 82, 9.0, 251, 190)
+    assert d["ftp_w"] is None and d["max_hr"] == 190.0                      # same as Intervals -> follow it; different -> manual override
+    assert d["bike_weight_kg"] == 9.0 and d["equipment_weight_kg"] is None  # one combined input replaces the two weights
+
+
+def test_events_replace_window_and_normalization(tmp_path):
+    from data.connectors.intervals import IntervalsConnector
+    db = Database(tmp_path / "t.db")
+    ev = lambda i, day, cat="WORKOUT", **kw: IntervalsConnector.normalize_event({"id": i, "start_date_local": f"{day}T00:00:00", "category": cat, "name": f"e{i}", **kw})
+    assert ev(9, "2026-12-20", "SET_EFTP") is None                          # bookkeeping entries are not calendar items
+    w = ev(1, "2026-12-20", moving_time=3600, icu_training_load=70, paired_activity_id="i5")
+    assert w["duration_s"] == 3600 and w["load"] == 70 and w["paired_activity"] == "intervals:i5"
+    db.replace_events([w, ev(2, "2026-12-22", "RACE_A")], "2026-12-01T00:00:00", "2027-01-01T00:00:00")
+    db.replace_events([ev(2, "2026-12-22", "RACE_A")], "2026-12-01T00:00:00", "2027-01-01T00:00:00")   # event 1 was deleted upstream
+    assert [e["name"] for e in db.list_events("2026-12-01T00:00:00", "2026-12-31T23:59:59")] == ["e2"]
+
+
+def test_activity_list_rows_hide_duplicates_and_filter(tmp_path):
+    from views.activity_data import list_rows
+    db = Database(tmp_path / "t.db")
+    now = __import__("datetime").datetime.now()
+    day = lambda n: (now - __import__("datetime").timedelta(days=n)).strftime("%Y-%m-%dT07:30:00")
+    db.upsert_activity(act("intervals:1", "intervals", "1", day(2), indoor=1, name="Zwift"))
+    db.upsert_activity(act("intervals:2", "intervals", "2", day(3), indoor=0, elevation_gain_m=800, name="Hills"))
+    db.upsert_activity(act("strava:3", "strava", "3", day(3), indoor=0, name="Hills (Strava)"))
+    db.set_duplicates({"strava:3": "intervals:2"})
+    rows = list_rows(db)
+    assert [r["uid"] for r in rows] == ["intervals:1", "intervals:2"]        # newest first, duplicate hidden
+    assert rows[1]["km"] == 50.0 and rows[1]["elev"] == 800 and rows[0]["elev"] is None and rows[0]["kind"] == "Indoor"
+    assert [r["uid"] for r in list_rows(db, kind="Outdoor")] == ["intervals:2"]
+    assert [r["uid"] for r in list_rows(db, query="zwi")] == ["intervals:1"] and list_rows(db, days=1) == []

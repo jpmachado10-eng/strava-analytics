@@ -74,8 +74,26 @@ def find_duplicates(acts: list[dict]) -> dict[str, str]:
     return out
 
 
+def refresh_profile(db) -> dict | None:
+    """Cache FTP / max HR from Intervals.icu. Returns None when Intervals.icu is not configured."""
+    conn = IntervalsConnector()
+    if not conn.configured():
+        return None
+    prof = conn.athlete_profile()
+    db.set_meta("athlete_profile", json.dumps({**prof, "fetched_at": datetime.now().strftime("%Y-%m-%d %H:%M")}))
+    return prof
+
+
+def sync_events(db, conn: IntervalsConnector, days_back: int = 120, days_ahead: int = 180) -> int:
+    oldest = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%dT00:00:00")
+    newest = (datetime.now() + timedelta(days=days_ahead)).strftime("%Y-%m-%dT23:59:59")
+    events = conn.list_events(oldest, newest)
+    db.replace_events(events, oldest, newest)
+    return len(events)
+
+
 def sync_all(db, settings, days_back: int = 120, prefetch: int = 10) -> dict:
-    report = {"new": 0, "streams": 0, "sources": {}, "errors": []}
+    report = {"new": 0, "streams": 0, "events": 0, "sources": {}, "errors": []}
     conns = {"intervals": IntervalsConnector(), "strava": StravaConnector(db)}
     oldest = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%dT00:00:00")
     newest = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT00:00:00")
@@ -92,6 +110,15 @@ def sync_all(db, settings, days_back: int = 120, prefetch: int = 10) -> dict:
         except Exception as e:  # network/auth problems must never break an offline-capable app
             report["sources"][name] = "error"
             report["errors"].append(f"{name}: {e}")
+    if conns["intervals"].configured():
+        try:
+            report["events"] = sync_events(db, conns["intervals"])
+        except Exception as e:
+            report["errors"].append(f"calendar: {e}")
+        try:
+            refresh_profile(db)
+        except Exception as e:
+            report["errors"].append(f"athlete profile: {e}")
     db.set_duplicates(find_duplicates(db.all_activities()))
     # prefetch streams for the activities shown on the dashboard
     for indoor in (True, False):

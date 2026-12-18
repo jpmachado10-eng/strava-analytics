@@ -24,7 +24,7 @@ def section_polygons(p):
     return out, base
 
 
-def elevation_figure(p, climbs=None, selected_climb=None, overlay: str | None = "hr"):
+def elevation_figure(p, climbs=None, selected_climb=None, overlay: str | None = "hr", selected_section: dict | None = None):
     fig = go.Figure()
     polys, base = section_polygons(p)
     for t in TERRAINS:
@@ -44,6 +44,9 @@ def elevation_figure(p, climbs=None, selected_climb=None, overlay: str | None = 
                                  "watts": "Power (W, measured)"}[overlay], yaxis="y2", mode="lines",
                                  line=dict(color="#222", width=1.2), hoverinfo="skip"))
         fig.update_layout(yaxis2=dict(overlaying="y", side="right", showgrid=False))
+    if selected_section:
+        fig.add_vrect(x0=selected_section["start_km"], x1=selected_section["end_km"], fillcolor="gold", opacity=0.35, line_width=2,
+                      annotation_text=f"Section {selected_section['id']}", annotation_position="top left")
     for c in climbs or []:
         if c["climb_id"] == selected_climb:
             fig.add_vrect(x0=c["start_km"], x1=c["end_km"], fillcolor="gold", opacity=0.35, line_width=2,

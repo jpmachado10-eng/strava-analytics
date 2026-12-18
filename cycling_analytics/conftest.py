@@ -39,3 +39,7 @@ def pytest_sessionstart(session):
                         "duration_s": int(st["time"].iloc[-1]), "distance_m": float(st["distance"].iloc[-1]), "raw": "{}"})
     from data.synchronization import find_duplicates
     db.set_duplicates(find_duplicates(db.all_activities()))
+    when = (now + timedelta(days=3)).strftime("%Y-%m-%dT07:00:00")
+    db.replace_events([{"uid": "intervals:900", "start_local": when, "category": "WORKOUT", "type": "Ride", "name": "Synthetic planned ride", "duration_s": 5400, "load": 80},
+                       {"uid": "intervals:901", "start_local": (now + timedelta(days=10)).strftime("%Y-%m-%dT00:00:00"), "category": "RACE_A", "name": "Synthetic race"}],
+                      (now - timedelta(days=200)).strftime("%Y-%m-%dT00:00:00"), (now + timedelta(days=200)).strftime("%Y-%m-%dT00:00:00"))
