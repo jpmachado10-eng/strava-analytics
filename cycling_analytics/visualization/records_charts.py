@@ -2,7 +2,7 @@ from __future__ import annotations
 import numpy as np
 import plotly.graph_objects as go
 from analytics.records import duration_label
-from visualization.theme import style
+from visualization.theme import BAD, GOOD, INK, WARN, lollipop_errors, rgba, style
 
 TICKS = [5, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
 PALETTE = ["#2563eb", "#16a34a", "#9333ea", "#0891b2", "#db2777", "#ea580c", "#65a31d"]
@@ -39,14 +39,21 @@ def power_curves(curves: dict[str, dict], mode: str = "w", weight: float | None 
 
 
 def comparison_bars(rows: list[dict], title: str, ref_label: str):
-    """Current period as a percentage of a reference (previous period or the all-time best), per duration."""
+    """Current period as a percentage of a reference (previous period or the all-time best), per duration, as a lollipop: the stem runs from the 100% line
+    to the value, so the distance from the reference reads directly. Green at or above the reference, amber within 5%, red below."""
     rows = [r for r in rows if r["pct"] is not None]
-    fig = go.Figure(go.Bar(x=[duration_label(r["duration"]) for r in rows], y=[r["pct"] for r in rows],
-                           marker_color=["#16a34a" if r["pct"] >= 100 else "#f59e0b" if r["pct"] >= 95 else "#ef4444" for r in rows],
-                           text=[f"{r['pct']:.0f}%" for r in rows], textposition="outside",
-                           hovertemplate="%{x}: %{y:.1f}% of " + ref_label + "<extra></extra>"))
-    fig.add_hline(y=100, line_dash="dot", line_color="grey")
-    fig.update_layout(yaxis_title=f"% of {ref_label}", yaxis_range=[0, max([110] + [r["pct"] + 8 for r in rows])] if rows else None, xaxis_type="category")
+    pct = [r["pct"] for r in rows]
+    fig = go.Figure()
+    fig.add_hrect(y0=95, y1=100, fillcolor=rgba(WARN, 0.10), line_width=0)
+    fig.add_hline(y=100, line_color="#94a3b8", line_width=1.5, annotation_text=ref_label, annotation_position="top left", annotation_font=dict(size=10, color="#64748b"))
+    fig.add_trace(go.Scatter(x=[duration_label(r["duration"]) for r in rows], y=pct, mode="markers+text", error_y=lollipop_errors(pct, 100),
+                             marker=dict(size=13, color=[GOOD if p >= 100 else WARN if p >= 95 else BAD for p in pct], line=dict(width=2, color="white")),
+                             text=[f"{p:.0f}%" for p in pct], textposition=["top center" if p >= 100 else "bottom center" for p in pct], textfont=dict(size=11, color=INK),
+                             hovertemplate="%{x}: %{y:.1f}% of " + ref_label + "<extra></extra>"))
+    lo, hi = (min(pct + [95]), max(pct + [105])) if pct else (90, 110)
+    if not pct:
+        fig.add_annotation(text="No effort at the same durations in both periods", showarrow=False, x=0.5, y=0.5, xref="paper", yref="paper", font=dict(size=13, color="#94a3b8"))
+    fig.update_layout(yaxis_title=f"% of {ref_label}", yaxis_range=[lo - 6, hi + 6], xaxis_type="category")
     return style(fig, title, 320, legend=False)
 
 

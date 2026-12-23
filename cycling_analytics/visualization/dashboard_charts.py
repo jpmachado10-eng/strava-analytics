@@ -2,35 +2,36 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 from analytics.ride_metrics import HR_ZONES, POWER_ZONES
-from visualization.theme import KIND_COLOR, style
+from visualization.theme import AXIS, BAD, GOOD, INK, KIND_COLOR, WARN, lollipop_errors, rgba, style, trend_line
 
 
 def weekly_volume(w: pd.DataFrame, metric: str = "hours", label: str = "Hours"):
+    """Stacked weekly bars by indoor / outdoor (a composition, so bars suit it) with the 4-week rolling average as a line."""
     fig = go.Figure()
     for k in ("Indoor", "Outdoor"):
         d = w[w["kind"] == k]
         if not d.empty:
             fig.add_bar(x=d["week"], y=d[metric], name=k, marker_color=KIND_COLOR[k])
+    tot = w.groupby("week")[metric].sum().sort_index()
+    if len(tot) >= 4:
+        fig.add_scatter(x=tot.index, y=tot.rolling(4, min_periods=2).mean(), name="4-week average", mode="lines", line=dict(color=INK, width=2.5, dash="dot"))
     fig.update_layout(barmode="stack", yaxis_title=label, xaxis_title=None)
-    return style(fig, f"Weekly {label.lower()}")
+    return style(fig, f"Weekly {label.lower()}", unified=True)
 
 
 def weekly_climbing(w: pd.DataFrame):
     d = w[w["kind"] == "Outdoor"]
-    fig = go.Figure(go.Bar(x=d["week"], y=d["elev"], name="Elevation gain (m)", marker_color="#16a34a"))
-    fig.add_trace(go.Scatter(x=d["week"], y=d["km"], name="Distance (km)", yaxis="y2", mode="lines+markers", line=dict(color="#334155")))
-    fig.update_layout(yaxis=dict(title="Elevation (m)"), yaxis2=dict(title="km", overlaying="y", side="right", showgrid=False))
-    return style(fig, "Outdoor weekly climbing and distance")
+    fig = go.Figure(go.Bar(x=d["week"], y=d["elev"], name="Elevation gain (m)", marker_color=rgba("#16a34a", 0.85)))
+    fig.add_trace(go.Scatter(x=d["week"], y=d["km"], name="Distance (km)", yaxis="y2", mode="lines+markers", line=dict(color=INK, width=2), marker=dict(size=6)))
+    fig.update_layout(yaxis=dict(title="Elevation (m)"), yaxis2=dict(title="km", overlaying="y", side="right", showgrid=False, rangemode="tozero"))
+    return style(fig, "Outdoor weekly climbing and distance", unified=True)
 
 
 def fitness(fc: pd.DataFrame):
-    fig = go.Figure()
-    fig.add_bar(x=fc["date"], y=fc["load"], name="Daily load", marker_color="rgba(148,163,184,0.45)")
-    fig.add_scatter(x=fc["date"], y=fc["ctl"], name="Fitness (CTL, 42 d)", line=dict(color="#2563eb", width=3))
-    fig.add_scatter(x=fc["date"], y=fc["atl"], name="Fatigue (ATL, 7 d)", line=dict(color="#ec4899", width=2))
-    fig.add_scatter(x=fc["date"], y=fc["tsb"], name="Form (TSB)", line=dict(color="#16a34a", width=2, dash="dot"))
-    return style(fig, "Fitness and fatigue (from training load)", 340)
+    from visualization.load_charts import fitness_form
+    return fitness_form(fc)
 
 
 def calendar(z, txt, weeks):
@@ -68,39 +69,53 @@ def dist_vs_elev(a: pd.DataFrame):
 
 
 def trend(a: pd.DataFrame, col: str, label: str, title: str):
+    """Each ride as a dot, with a smoothed line per kind: the direction shows without joining unrelated rides."""
     fig = go.Figure()
     for k in ("Indoor", "Outdoor"):
-        d = a[(a["kind"] == k) & a[col].notna()]
+        d = a[(a["kind"] == k) & a[col].notna()].sort_values("start")
         if not d.empty:
-            fig.add_scatter(x=d["start"], y=d[col], mode="markers+lines", name=k, line=dict(color=KIND_COLOR[k], width=1.5), marker=dict(size=7))
+            fig.add_scatter(x=d["start"], y=d[col], mode="markers", name=k, marker=dict(color=rgba(KIND_COLOR[k], 0.55), size=8, line=dict(width=1, color="white")),
+                            text=d["name"], hovertemplate="%{text}<br>%{x|%d %b %Y} · %{y:.1f}<extra>" + k + "</extra>")
+            if len(d) >= 4:
+                fig.add_trace(trend_line(d["start"], d[col], KIND_COLOR[k], f"{k} trend", showlegend=False))
     fig.update_layout(yaxis_title=label)
     return style(fig, title)
 
 
 # ---- indoor nerd charts ------------------------------------------------------------------------------------------
 def power_trend(r: pd.DataFrame):
+    """Average and normalized power per ride (the shaded gap is how uneven the ride was) over a heart-rate panel."""
     d = r.sort_values("date")
-    fig = go.Figure()
-    fig.add_bar(x=d["date"], y=d["avg_power"], name="Average power", marker_color="#93c5fd")
-    fig.add_scatter(x=d["date"], y=d["np"], name="Normalized power", mode="markers+lines", line=dict(color="#1d4ed8"))
-    if d["avg_hr"].notna().any():
-        fig.add_scatter(x=d["date"], y=d["avg_hr"], name="Average HR", yaxis="y2", mode="markers", marker=dict(color="#ef4444", symbol="diamond"))
-        fig.update_layout(yaxis2=dict(title="bpm", overlaying="y", side="right", showgrid=False))
-    fig.update_layout(yaxis_title="Watts")
-    return style(fig, "Indoor power and heart rate per ride", 340)
+    has_hr = d["avg_hr"].notna().any()
+    fig = make_subplots(rows=2 if has_hr else 1, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32] if has_hr else [1], vertical_spacing=0.08)
+    fig.add_scatter(x=d["date"], y=d["avg_power"], name="Average power", mode="lines+markers", line=dict(color="#93c5fd", width=2), marker=dict(size=6), row=1, col=1)
+    fig.add_scatter(x=d["date"], y=d["np"], name="Normalized power", mode="lines+markers", line=dict(color="#1d4ed8", width=2.5), marker=dict(size=7),
+                    fill="tonexty", fillcolor=rgba("#2563eb", 0.12), row=1, col=1)
+    fig.update_yaxes(title_text="Watts", row=1, col=1)
+    if has_hr:
+        h = d[d["avg_hr"].notna()]
+        fig.add_scatter(x=h["date"], y=h["avg_hr"], name="Average HR", mode="lines+markers", line=dict(color="#ef4444", width=2), marker=dict(size=6), row=2, col=1)
+        fig.update_yaxes(title_text="bpm", range=[max(0, float(h["avg_hr"].min()) - 15), float(h["avg_hr"].max()) + 10], row=2, col=1)
+    return style(fig, "Indoor power and heart rate per ride", 360 if has_hr else 320, unified=True)
 
 
 def efficiency(r: pd.DataFrame):
+    """Efficiency factor per ride with its trend; decoupling below it as stems, green while under the 5% rule of thumb."""
     d = r.sort_values("date")
-    fig = go.Figure()
     e = d[d["ef"].notna()]
-    fig.add_scatter(x=e["date"], y=e["ef"], name="Efficiency factor (NP/HR)", mode="markers+lines", line=dict(color="#7c3aed"))
     c = d[d["decoupling"].notna()]
+    fig = make_subplots(rows=2 if not c.empty else 1, cols=1, shared_xaxes=True, row_heights=[0.62, 0.38] if not c.empty else [1], vertical_spacing=0.09)
+    fig.add_scatter(x=e["date"], y=e["ef"], name="Efficiency factor (NP/HR)", mode="markers", marker=dict(color=rgba("#7c3aed", 0.6), size=9, line=dict(width=1, color="white")), row=1, col=1)
+    if len(e) >= 4:
+        fig.add_trace(trend_line(e["date"], e["ef"], "#7c3aed", "EF trend", showlegend=False), row=1, col=1)
+    fig.update_yaxes(title_text="W per bpm", row=1, col=1)
     if not c.empty:
-        fig.add_bar(x=c["date"], y=c["decoupling"], name="Pw:HR decoupling (%)", yaxis="y2", marker_color="rgba(244,114,182,0.55)")
-        fig.update_layout(yaxis2=dict(title="Decoupling %", overlaying="y", side="right", showgrid=False))
-    fig.update_layout(yaxis_title="W per bpm")
-    return style(fig, "Aerobic efficiency and decoupling (steady rides ≥ 40 min)", 340)
+        fig.add_hrect(y0=-5, y1=5, fillcolor=rgba(GOOD, 0.08), line_width=0, row=2, col=1, annotation_text="well coupled (< 5%)", annotation_position="top left",
+                      annotation_font=dict(size=10, color=GOOD))
+        fig.add_scatter(x=c["date"], y=c["decoupling"], name="Pw:HR decoupling (%)", mode="markers", error_y=lollipop_errors(c["decoupling"]),
+                        marker=dict(size=9, color=[GOOD if abs(v) < 5 else WARN if abs(v) < 8 else BAD for v in c["decoupling"]], line=dict(width=1, color="white")), row=2, col=1)
+        fig.update_yaxes(title_text="Decoupling %", zeroline=True, zerolinecolor=AXIS, row=2, col=1)
+    return style(fig, "Aerobic efficiency and decoupling (steady rides ≥ 40 min)", 400 if not c.empty else 320, unified=True)
 
 
 def zone_stack(r: pd.DataFrame, key: str, zones, title: str):
@@ -118,32 +133,44 @@ def zone_stack(r: pd.DataFrame, key: str, zones, title: str):
 
 
 def mean_max(best: dict, cp: dict | None):
-    fig = go.Figure()
+    """Best power for every duration (top) and the heart rate held during each of those efforts (bottom), on a shared log-time axis."""
     if not best:
-        return style(fig, "Best efforts")
+        return style(go.Figure(), "Best efforts")
     t = list(best)
-    fig.add_scatter(x=t, y=[best[k]["power"] for k in t], name="Best power (measured)", mode="lines+markers", line=dict(color="#2563eb", width=3),
-                    text=[f"{best[k]['date']} · {best[k]['name']}" for k in t], hovertemplate="%{x:.0f} s · %{y:.0f} W<br>%{text}<extra></extra>")
     hr = [(k, best[k]["hr"]) for k in t if best[k]["hr"]]
-    if hr:
-        fig.add_scatter(x=[a for a, _ in hr], y=[b for _, b in hr], name="HR during that effort", yaxis="y2", mode="markers", marker=dict(color="#ef4444", symbol="diamond"))
-        fig.update_layout(yaxis2=dict(title="bpm", overlaying="y", side="right", showgrid=False))
+    fig = make_subplots(rows=2 if hr else 1, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28] if hr else [1], vertical_spacing=0.08)
+    fig.add_scatter(x=t, y=[best[k]["power"] for k in t], name="Best power (measured)", mode="lines+markers", line=dict(color="#2563eb", width=3), marker=dict(size=7),
+                    fill="tozeroy", fillcolor=rgba("#2563eb", 0.08),
+                    text=[f"{best[k]['date']} · {best[k]['name']}" for k in t], hovertemplate="%{x:.0f} s · %{y:.0f} W<br>%{text}<extra></extra>", row=1, col=1)
     if cp:
-        x = np.linspace(180, 1200, 40)
-        fig.add_scatter(x=x, y=cp["cp"] + cp["w_prime_kj"] * 1000 / x, name=f"CP model (CP {cp['cp']:.0f} W, W′ {cp['w_prime_kj']:.1f} kJ)",
-                        line=dict(color="#f59e0b", dash="dash"))
-    ticks = [5, 15, 60, 300, 600, 1200, 3600]
-    fig.update_xaxes(type="log", tickvals=ticks, ticktext=["5 s", "15 s", "1 min", "5 min", "10 min", "20 min", "60 min"])
-    fig.update_layout(yaxis_title="Watts")
-    return style(fig, "Best power and heart rate by duration (indoor)", 360)
+        x = np.geomspace(180, 1200, 40)
+        fig.add_scatter(x=x, y=cp["cp"] + cp["w_prime_kj"] * 1000 / x, name=f"CP model (CP {cp['cp']:.0f} W, W′ {cp['w_prime_kj']:.1f} kJ)", mode="lines",
+                        line=dict(color="#f59e0b", width=2, dash="dash"), row=1, col=1)
+    fig.update_yaxes(title_text="Watts", rangemode="tozero", row=1, col=1)
+    if hr:
+        fig.add_scatter(x=[a for a, _ in hr], y=[b for _, b in hr], name="HR during that effort", mode="lines+markers", line=dict(color="#ef4444", width=1.5), marker=dict(size=6),
+                        hovertemplate="%{x:.0f} s · %{y:.0f} bpm<extra></extra>", row=2, col=1)
+        fig.update_yaxes(title_text="bpm", row=2, col=1)
+    ticks = [5, 15, 60, 300, 1200, 3600]
+    fig.update_xaxes(type="log", tickvals=ticks, ticktext=["5 s", "15 s", "1 min", "5 min", "20 min", "60 min"], tickangle=0)
+    return style(fig, "Best power and heart rate by duration (indoor)", 400 if hr else 340)
 
 
 def if_tss(r: pd.DataFrame):
+    """Intensity against stress. Dotted curves are rides of equal length (TSS = hours × IF² × 100), so a point's position reads as 'how hard for how long'."""
     d = r[r["tss"].notna()] if "tss" in r else r.iloc[0:0]
-    fig = go.Figure(go.Scatter(x=d["if"], y=d["tss"], mode="markers+text", text=d["date"].dt.strftime("%d %b"), textposition="top center",
-                               marker=dict(size=np.clip(d["duration_s"] / 240, 8, 40), color="#2563eb", opacity=0.7)))
+    fig = go.Figure()
+    if not d.empty:
+        x = np.linspace(max(0.3, float(d["if"].min()) - 0.05), float(d["if"].max()) + 0.05, 40)
+        for h in (1, 2, 3, 4):
+            if (h * x ** 2 * 100).min() < d["tss"].max() * 1.3:
+                fig.add_scatter(x=x, y=h * x ** 2 * 100, mode="lines", line=dict(color=AXIS, width=1, dash="dot"), hoverinfo="skip", showlegend=False)
+                fig.add_annotation(x=x[-1], y=h * x[-1] ** 2 * 100, text=f"{h} h", showarrow=False, xanchor="left", font=dict(size=10, color="#94a3b8"))
+    fig.add_trace(go.Scatter(x=d["if"], y=d["tss"], mode="markers", text=d["date"].dt.strftime("%d %b"),
+                             marker=dict(size=np.clip(d["duration_s"] / 240, 10, 40), color=d["if"], colorscale="Blues", cmin=0.4, showscale=False, opacity=0.85, line=dict(width=1, color="white")),
+                             hovertemplate="%{text}<br>IF %{x:.2f} · TSS %{y:.0f}<extra></extra>"))
     fig.update_layout(xaxis_title="Intensity factor (NP / FTP)", yaxis_title="TSS")
-    return style(fig, "Ride stress: intensity vs TSS (bubble = duration)", 320, legend=False)
+    return style(fig, "Ride stress: intensity vs TSS (bubble = duration, dotted = equal length)", 340, legend=False)
 
 
 # ---- outdoor nerd charts -----------------------------------------------------------------------------------------
@@ -154,13 +181,15 @@ def terrain_mix(rows: pd.DataFrame):
     for t in TERRAINS:
         fig.add_bar(x=d["date"].dt.strftime("%d %b"), y=[x.get(t, 0) for x in d["terrain_km"]], name=t, marker_color=TERRAIN_COLORS[t])
     fig.update_layout(barmode="stack", yaxis_title="km", xaxis_type="category")
-    return style(fig, "Distance by terrain per outdoor ride", 320)
+    return style(fig, "Distance by terrain per outdoor ride", 320, unified=True)
 
 
 def vam_trend(rows: pd.DataFrame):
     d = rows[rows["vam"].notna()].sort_values("date")
-    fig = go.Figure(go.Scatter(x=d["date"], y=d["vam"], mode="markers+lines", line=dict(color="#16a34a"),
+    fig = go.Figure(go.Scatter(x=d["date"], y=d["vam"], mode="markers", marker=dict(color=rgba("#16a34a", 0.6), size=9, line=dict(width=1, color="white")),
                                text=d["name"], hovertemplate="%{text}<br>VAM %{y:.0f} m/h<extra></extra>"))
+    if len(d) >= 4:
+        fig.add_trace(trend_line(d["date"], d["vam"], "#16a34a", "Trend"))
     fig.update_layout(yaxis_title="VAM (m/h)")
     return style(fig, "Climbing speed (VAM) per outdoor ride", 300, legend=False)
 
@@ -170,9 +199,13 @@ def hr_by_terrain(rows: pd.DataFrame):
     fig = go.Figure()
     d = rows.sort_values("date")
     for t in TERRAINS:
-        fig.add_scatter(x=d["date"], y=[x.get(t) for x in d["terrain_hr"]], name=t, mode="markers+lines", line=dict(color=TERRAIN_COLORS[t]))
+        y = [x.get(t) for x in d["terrain_hr"]]
+        fig.add_scatter(x=d["date"], y=y, name=t, mode="markers", legendgroup=t, marker=dict(color=rgba(TERRAIN_COLORS[t], 0.55), size=8, line=dict(width=1, color="white")))
+        ok = pd.Series(y, dtype=float).notna().to_numpy()
+        if ok.sum() >= 4:
+            fig.add_trace(trend_line(d["date"].to_numpy()[ok], np.asarray(y, float)[ok], TERRAIN_COLORS[t], t, legendgroup=t, showlegend=False))
     fig.update_layout(yaxis_title="Average HR (bpm)")
-    return style(fig, "Average heart rate by terrain", 300)
+    return style(fig, "Average heart rate by terrain", 320)
 
 
 # ---- single-ride charts ------------------------------------------------------------------------------------------

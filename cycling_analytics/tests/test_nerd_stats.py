@@ -97,5 +97,15 @@ def test_timeseries_figure_only_draws_channels_the_ride_has():
     from visualization.activity_charts import timeseries_figure
     df = pd.DataFrame({"time": np.arange(100), "watts": np.full(100, 150.0)})                       # indoor ride recorded without a heart-rate strap
     fig = timeseries_figure(df, 185, True)
-    assert [t.name for t in fig.data] == ["watts"]
+    assert [t.name for t in fig.data if not t.name.endswith("(raw)")] == ["watts"]                    # one smoothed trace per channel, drawn over its faint raw signal
     assert len(timeseries_figure(pd.DataFrame({"time": np.arange(10)}), 185, False).data) == 0    # nothing to draw is not an error
+
+
+def test_trend_line_stays_inside_the_dates_and_values_of_the_rides():
+    from visualization.theme import trend_line
+    days = pd.date_range("2026-10-01", periods=8, freq="7D")
+    t = trend_line(days, [150, 152, 149, 155, 160, 158, 162, 165], "#000")
+    x = pd.to_datetime(np.asarray(t.x))
+    assert x.min() == days.min() and abs((x.max() - days.max()).days) <= 1                          # the smoother covers exactly the ridden period (once drew 1970-2030)
+    assert 149 <= min(t.y) and max(t.y) <= 165 and t.y[-1] > t.y[0]                                 # a smoother never leaves the data range and follows the rising trend
+

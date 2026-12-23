@@ -3,7 +3,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from analytics.terrain import TERRAIN_COLORS, classify
-from visualization.theme import style
+from visualization.theme import rgba, style
 
 ZONE_PCT = [0.6, 0.7, 0.8, 0.9]  # simple %max-HR band edges, shown only when max HR is configured
 
@@ -50,12 +50,18 @@ def timeseries_figure(df, max_hr=None, indoor=False):
         rows.append(("watts", "Power (W, measured)"))
     if not rows:
         return go.Figure().update_layout(height=120, annotations=[dict(text="This ride has no heart-rate, speed or power channels.", showarrow=False)])
-    fig = make_subplots(rows=len(rows), cols=1, shared_xaxes=True, vertical_spacing=0.06,
+    fig = make_subplots(rows=len(rows), cols=1, shared_xaxes=True, vertical_spacing=0.07,
                         subplot_titles=[r[1] for r in rows])
     x = df["time"] / 60
+    dt = float(np.nanmedian(np.diff(df["time"].to_numpy()))) if len(df) > 2 else 1.0
+    win = max(1, int(round(30 / dt))) if dt > 0 else 1
+    colours = {"heartrate": "#ef4444", "velocity_smooth": "#16a34a", "watts": "#2563eb"}
     for i, (col, _) in enumerate(rows, start=1):
         y = df[col] * 3.6 if col == "velocity_smooth" else df[col]
-        fig.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(width=1), name=col, showlegend=False), row=i, col=1)
+        c = colours[col]
+        fig.add_trace(go.Scatter(x=x, y=y, mode="lines", line=dict(width=1, color=rgba(c, 0.25)), name=f"{col} (raw)", showlegend=False, hoverinfo="skip"), row=i, col=1)
+        fig.add_trace(go.Scatter(x=x, y=y.rolling(win, center=True, min_periods=1).mean(), mode="lines", line=dict(width=2, color=c), name=col, showlegend=False,
+                                 hovertemplate="%{x:.1f} min · %{y:.0f}<extra>30 s average</extra>"), row=i, col=1)
         if y.notna().any():
             fig.add_hline(y=float(y.mean()), line_dash="dot", line_color="grey", row=i, col=1,
                           annotation_text=f"avg {y.mean():.0f}", annotation_position="top left")
@@ -65,5 +71,6 @@ def timeseries_figure(df, max_hr=None, indoor=False):
         for pct in ZONE_PCT:
             fig.add_hline(y=max_hr * pct, line_width=0.6, line_color="#aaa", row=1, col=1)
     fig.update_xaxes(title_text="Time (min)", row=len(rows), col=1)
-    fig.update_layout(height=250 * len(rows), margin=dict(l=10, r=10, t=30, b=10))
+    style(fig, None, 250 * len(rows), legend=False)
+    fig.update_layout(margin=dict(l=10, r=10, t=30, b=10))
     return fig

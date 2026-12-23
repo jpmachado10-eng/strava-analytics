@@ -20,8 +20,13 @@ def lag_fig(cal):
 
 def smoothing_fig(cal):
     t = cal.smoothing_table.dropna()
-    fig = go.Figure(go.Bar(x=[f"{s} s" for s in t["smoothing_s"]], y=t["RMSE (W)"], marker_color="#7c3aed"))
-    fig.update_layout(xaxis_title="Averaging window", yaxis_title="Validation RMSE (W)")
+    best = t["RMSE (W)"].idxmin()
+    fig = go.Figure(go.Scatter(x=t["smoothing_s"], y=t["RMSE (W)"], mode="lines+markers", line=dict(color="#7c3aed", width=3), marker=dict(size=8),
+                               fill="tozeroy", fillcolor="rgba(124,58,237,0.07)", hovertemplate="%{x} s window: %{y:.1f} W<extra></extra>"))
+    fig.add_scatter(x=[t.loc[best, "smoothing_s"]], y=[t.loc[best, "RMSE (W)"]], mode="markers+text", text=["lowest"], textposition="top center",
+                    marker=dict(size=15, symbol="star", color="#f59e0b", line=dict(width=1, color="white")), hoverinfo="skip")
+    fig.update_layout(xaxis_title="Averaging window (s)", yaxis_title="Validation RMSE (W)", yaxis_rangemode="tozero",
+                      xaxis_range=[float(t["smoothing_s"].min()) - 10, float(t["smoothing_s"].max()) + 12])
     return style(fig, "Longer averaging cancels HR lag and noise", 280, legend=False)
 
 
@@ -52,11 +57,14 @@ def residuals(cal):
     o = cal.oof
     r = o["power"] - o[f"pred_{cal.selected}"]
     fig = make_subplots(rows=1, cols=2, subplot_titles=("Residual distribution", "Residuals by effort duration"))
-    fig.add_histogram(x=r, marker_color="#2563eb", nbinsx=40, row=1, col=1)
-    for d, g in o.assign(r=r).groupby(pd.cut(o["dur_s"], [0, 180, 480, 900, 1e9], labels=["≤3", "3–8", "8–15", ">15 min"]), observed=True):
-        fig.add_box(y=g["r"], name=str(d), marker_color="#7c3aed", showlegend=False, row=1, col=2)
+    fig.add_histogram(x=r, marker_color="#2563eb", nbinsx=40, opacity=0.85, row=1, col=1)
+    fig.add_vline(x=0, line_color="#111827", line_dash="dash", row=1, col=1)
+    palette = ["#93c5fd", "#60a5fa", "#2563eb", "#1e3a8a"]
+    for i, (d, g) in enumerate(o.assign(r=r).groupby(pd.cut(o["dur_s"], [0, 180, 480, 900, 1e9], labels=["≤3", "3–8", "8–15", ">15 min"]), observed=True)):
+        fig.add_violin(y=g["r"], name=str(d), line_color=palette[i % 4], fillcolor=palette[i % 4], opacity=0.55, box_visible=True, meanline_visible=True, points=False,
+                       showlegend=False, row=1, col=2)
     fig.update_xaxes(title_text="measured − predicted (W)", row=1, col=1)
-    fig.update_yaxes(title_text="W", row=1, col=2)
+    fig.update_yaxes(title_text="W", zeroline=True, zerolinecolor="#94a3b8", row=1, col=2)
     return style(fig, None, 300, legend=False)
 
 
