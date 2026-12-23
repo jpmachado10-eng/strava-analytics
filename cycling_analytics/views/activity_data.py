@@ -6,6 +6,7 @@ import pandas as pd
 import numpy as np
 from analytics import power_curve
 from analytics.climb_detection import detect_climbs
+from analytics.climb_records import ride_ranks
 from analytics.indoor_segments import segment_indoor
 from analytics.power_model import estimate_climb, to_1hz
 from analytics.ride_metrics import indoor_metrics, normalized_power, outdoor_metrics
@@ -13,7 +14,7 @@ from analytics.terrain import prepare_profile, terrain_sections
 from data.connectors.intervals import IntervalsConnector
 from data.connectors.strava import StravaConnector
 from data.preprocessing import clean_streams
-from services import calibration_for, effective_ftp, effective_max_hr, get_db
+from services import calibration_for, climb_dataset, effective_ftp, effective_max_hr, get_db
 
 
 def list_rows(db, kind: str = "All", days: int | None = None, query: str = "", with_streams: bool = False) -> list[dict]:
@@ -60,6 +61,18 @@ def _add_measured_power(climbs: list[dict], profile, s, cfg, ftp) -> None:
         c["pct_ftp"] = c["avg_power_w"] / ftp * 100 if ftp else None
 
 
+def _attach_ranks(res: dict, db, uid: str) -> None:
+    """Where each climb of this ride stands in the Records climb ranking (W/kg). Only for the saved settings: a custom segmentation detects other climbs."""
+    res["climb_ranks"] = []
+    if res["custom"] or not res.get("climbs"):
+        return
+    try:
+        data = climb_dataset(db, res["cfg"])
+        res["climb_ranks"] = ride_ranks(data["climbs"], uid, "Indoor" if res["indoor"] else "Outdoor", res["cfg"])
+    except Exception:                                       # the ranking is an extra: never block the ride analysis
+        pass
+
+
 def load_ride(uid: str, cfg=None) -> dict:
     """`cfg` overrides the saved settings for this view only (sidebar 'Apply'); nothing derived from it is persisted."""
     db = get_db()
@@ -103,6 +116,7 @@ def load_ride(uid: str, cfg=None) -> dict:
             climbs = detect_climbs(profile, cfg)
             _add_measured_power(climbs, profile, s, cfg, ftp)
             res["climbs"], res["terrain"], res["sections"] = climbs, outdoor_metrics(profile, climbs, hrmax), terrain_sections(profile)
+        _attach_ranks(res, db, uid)
         return res
     profile = prepare_profile(streams, cfg)
     res["profile"] = profile
@@ -127,4 +141,5 @@ def load_ride(uid: str, cfg=None) -> dict:
                 db.set_meta(f"est:{uid}", json.dumps({"avg_w": tot, "n": len(ok)}))
         else:
             res["cal_error"] = state[1]
+    _attach_ranks(res, db, uid)
     return res

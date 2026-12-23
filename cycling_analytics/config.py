@@ -35,6 +35,9 @@ class Settings:
     climb_min_grad: float = 2.0
     climb_min_gain_m: float = 10.0
     climb_merge_gap_m: float = 150.0
+    # climb ranking (Records): a detected climb only takes part when it is at least this long
+    rank_min_len_indoor_m: float = 1000.0
+    rank_min_len_outdoor_m: float = 2000.0
     # physics assumptions (used from Phase 3, never treated as measured)
     crr: float = 0.005
     cda: float = 0.32

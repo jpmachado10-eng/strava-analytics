@@ -96,8 +96,9 @@ def row():
     return ui.row().classes("w-full gap-4")
 
 
-def activity_url(uid: str) -> str:
-    return f"/activity?uid={quote(uid, safe='')}"
+def activity_url(uid: str, climb_km: float | None = None) -> str:
+    """Link to a ride; `climb_km` (km at which a climb starts) opens the climbs tab with that climb selected."""
+    return f"/activity?uid={quote(uid, safe='')}" + (f"&climb={climb_km:.3f}" if climb_km is not None else "")
 
 
 def fmt(v, nd=0, unit="", dash="–"):

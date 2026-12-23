@@ -1,6 +1,7 @@
 from __future__ import annotations
 from nicegui import run, ui
 from analytics.climb_detection import climb_splits
+from analytics.climb_records import match_climb
 from analytics.power_model import KIND_LABEL, estimate_blocks, similar_efforts
 from analytics.ride_metrics import HR_ZONES, POWER_ZONES
 from config import Settings
@@ -133,14 +134,14 @@ def _sidebar(drawer, indoor: bool, db, state: dict, body):
 
 # ------------------------------------------------------------------------------------------------ page
 @ui.page("/activity")
-async def activity(uid: str = ""):
+async def activity(uid: str = "", climb: float | None = None):
     db = get_db()
     act = db.get_activity(uid) if uid else None
     with frame("Activities", sidebar="Segments & climbs" if act else False) as drawer:
         if act is None:
             _picker(db)
             return
-        state = {"cfg": None, "tab": None}
+        state = {"cfg": None, "tab": "climbs" if climb is not None else None}
         ui.link("← All activities", "/activity").classes("text-sm no-underline text-primary")
 
         @ui.refreshable
@@ -153,6 +154,7 @@ async def activity(uid: str = ""):
                 ui.label(f"This ride could not be analysed: {type(e).__name__}: {e}").classes("bg-red-50 border rounded p-3 text-red-800 w-full")
                 return
             spinner.delete()
+            d["focus_km"] = climb
             _header(d)
             if d.get("note"):
                 ui.label(d["note"]).classes("text-amber-700")
@@ -311,7 +313,8 @@ def _profile_tab(d):
 
 def _climbs_tab(d):
     profile, climbs = d["profile"], d.get("climbs", [])
-    state = {"sel": None}
+    focus = min((c for c in climbs if d.get("focus_km") is not None and abs(c["start_km"] - d["focus_km"]) <= 0.3), key=lambda c: abs(c["start_km"] - d["focus_km"]), default=None)
+    state = {"sel": focus["climb_id"] if focus else None}
 
     @ui.refreshable
     def fig():
@@ -354,10 +357,12 @@ def _climbs(d, state, fig):
                  + " The Power model page can download indoor data.").classes("bg-amber-50 border rounded p-2 text-amber-800 w-full")
     rows = []
     measured = d["indoor"]
+    ranks = d.get("climb_ranks") or []
     for c in climbs:
         e = est.get(c["climb_id"])
         ok = e and e["status"] == "estimated"
-        rows.append({"id": c["climb_id"], "from": round(c["start_km"], 2), "len": round(c["length_m"] / 1000, 2), "gain": round(c["gain_m"]), "grade": round(c["avg_grade"], 1),
+        rk = match_climb(ranks, c["start_km"])
+        rows.append({"id": c["climb_id"], "rank": f"#{rk['rank']} of {rk['total']}" if rk else "–", "from": round(c["start_km"], 2), "len": round(c["length_m"] / 1000, 2), "gain": round(c["gain_m"]), "grade": round(c["avg_grade"], 1),
                      "maxg": round(c["max_grade"], 1), "dur": round(c["duration_s"] / 60, 1) if c["duration_s"] else None, "spd": round(c["avg_speed_kmh"], 1) if c["avg_speed_kmh"] else None,
                      "hr": round(c["avg_hr"]) if c["avg_hr"] else None, "vam": round(c["gain_m"] / c["duration_s"] * 3600) if c["duration_s"] else None,
                      "pw": _rnd(c.get("avg_power_w")), "np": _rnd(c.get("np_w")), "wkg": _rnd(c.get("w_per_kg"), 2), "pct": _rnd(c.get("pct_ftp")),
@@ -366,8 +371,8 @@ def _climbs(d, state, fig):
     tail = ([("pw", "Avg W (measured)"), ("np", "NP W"), ("wkg", "W/kg"), ("pct", "% FTP")] if measured else
             [("est", "Est. W (model, 80% indoor interval)"), ("rel", "Reliability")])
     cols = [{"name": k, "label": l, "field": k, "align": "right", "sortable": True} for k, l in
-            [("id", "#"), ("from", "Start (km)"), ("len", "Length (km)"), ("gain", "Gain (m)"), ("grade", "Avg %"), ("maxg", "Max %"), ("dur", "Min"), ("spd", "km/h"), ("hr", "Avg HR"),
-             ("vam", "VAM m/h"), *tail]]
+            [("id", "#"), ("rank", "Rank (W/kg)"), ("from", "Start (km)"), ("len", "Length (km)"), ("gain", "Gain (m)"), ("grade", "Avg %"), ("maxg", "Max %"), ("dur", "Min"), ("spd", "km/h"),
+             ("hr", "Avg HR"), ("vam", "VAM m/h"), *tail]]
 
     @ui.refreshable
     def panel():
@@ -378,10 +383,16 @@ def _climbs(d, state, fig):
         state["sel"] = e.selection[0]["id"] if e.selection else None
         fig.refresh()
         panel.refresh()
-    t = ui.table(columns=cols, rows=rows, row_key="id", selection="single", pagination=12).classes("w-full").props("flat dense")
+    sel_row = next((r for r in rows if r["id"] == state["sel"]), None)
+    page = {"rowsPerPage": 12, "page": rows.index(sel_row) // 12 + 1} if sel_row else 12
+    t = ui.table(columns=cols, rows=rows, row_key="id", selection="single", pagination=page).classes("w-full").props("flat dense")
+    if sel_row:
+        t.selected = [sel_row]
     t.on_select(pick)
     ui.label("Select a climb for details, including every km with its average gradient. " + (
-        "Power on this indoor ride is measured." if measured else "Power in this table is a model estimate (no outdoor power meter data), never a measurement.")).classes(
+        "Power on this indoor ride is measured." if measured else "Power in this table is a model estimate (no outdoor power meter data), never a measurement.")
+        + " The rank compares each climb with the climbs of the same kind (indoor from "
+        f"{cfg.rank_min_len_indoor_m / 1000:g} km, outdoor from {cfg.rank_min_len_outdoor_m / 1000:g} km) in the Records tab; shorter climbs are not ranked.").classes(
         "text-xs text-slate-500")
     panel()
 
@@ -415,6 +426,9 @@ def _climb_panel(d, c):
     items = {"Duration": f"{int(dur // 60)} min {int(dur % 60):02d} s" if dur else "–", "Elevation gain": f"{c['gain_m']:.0f} m",
              "Average HR": f"{c['avg_hr']:.0f} bpm" if c["avg_hr"] else "–", "Average speed": f"{c['avg_speed_kmh']:.1f} km/h" if c["avg_speed_kmh"] else "–",
              "VAM": f"{c['gain_m'] / dur * 3600:.0f} m/h" if dur else "–"}
+    rk = match_climb(d.get("climb_ranks") or [], c["start_km"])
+    if rk:
+        items["Climb rank (W/kg)"] = f"#{rk['rank']} of {rk['total']} {'indoor' if d['indoor'] else 'outdoor'}: {rk['w_per_kg']:.2f} W/kg ({'measured' if rk['power_source'] == 'measured' else 'estimated'})"
     if c.get("avg_power_w") is not None:
         items.update({"Average power (measured)": f"{c['avg_power_w']:.0f} W", "Normalized power": fmt(c.get("np_w"), 0, " W"),
                       "Power per kg": f"{c['w_per_kg']:.2f} W/kg" if c.get("w_per_kg") else "set rider weight in Settings", "% of FTP": fmt(c.get("pct_ftp"), 0, " %")})

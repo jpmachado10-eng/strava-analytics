@@ -1,10 +1,10 @@
 from __future__ import annotations
 from datetime import date, timedelta
 from nicegui import run, ui
-from analytics import records as rec
+from analytics import climb_records as rec_c, records as rec
 from analytics.power_curve import DURATIONS_S, fit_cp
 from data.synchronization import fetch_period_streams, sync_all
-from services import get_db, power_rides
+from services import climb_dataset, get_db, power_rides
 from views.kit import activity_url, chart, frame, row, section, tab_set
 from visualization import records_charts as rc
 
@@ -22,6 +22,7 @@ def build(scope: str) -> dict:
     d["by_season"] = {s: rec.best_efforts(rides, season=s) for s in d["seasons"]}
     d["curve_all"] = rec.best_efforts(rides, DURATIONS_S)
     d["curve_seasons"] = {s: rec.best_efforts(rides, DURATIONS_S, season=s) for s in d["seasons"]}
+    d["climb_data"] = climb_dataset(db, cfg)
     return d
 
 
@@ -35,10 +36,10 @@ def _open(uid):
 
 @ui.page("/records")
 async def records_page():
-    state = {"scope": "All", "tab": "prs", "since": None, "until": None, "period": "90", "mode": "w"}
+    state = {"scope": "All", "tab": "prs", "since": None, "until": None, "period": "90", "mode": "w", "rank_by": "wkg"}
     with frame("Records"):
         with ui.row().classes("w-full items-center gap-4"):
-            ui.label("Personal records & power curve").classes("text-2xl font-bold")
+            ui.label("Personal records, power curve & climb ranking").classes("text-2xl font-bold")
             ui.space()
             ui.toggle(["All", "Indoor", "Outdoor"], value=state["scope"], on_change=lambda e: (state.update(scope=e.value), content.refresh())).props("no-caps")
         ui.label("Best average power for 5, 15 and 30 s and 1, 2, 5, 10, 15, 20, 30, 45 and 60 min, from the power time-series of your rides.").classes("text-slate-600 -mt-3")
@@ -87,14 +88,61 @@ def _data_banner(d: dict, content):
 
 def _render(d: dict, state: dict, content):
     _data_banner(d, content)
-    if not d["rides"]:
-        ui.label("No rides with power data yet. Download the time-series of your rides, or widen the scope.").classes("text-slate-600")
-        return
-    panels = tab_set([("prs", "Personal records", "emoji_events"), ("curve", "Power curve", "show_chart")], state)
-    with panels["prs"]:
-        _records_tab(d, state)
-    with panels["curve"]:
-        _curve_tab(d, state)
+    panels = tab_set([("prs", "Personal records", "emoji_events"), ("curve", "Power curve", "show_chart"), ("climbs", "Climb ranking", "trending_up")], state)
+    for name, build_tab in (("prs", _records_tab), ("curve", _curve_tab)):
+        with panels[name]:
+            if d["rides"]:
+                build_tab(d, state)
+            else:
+                ui.label("No rides with power data yet. Download the time-series of your rides, or widen the scope.").classes("text-slate-600")
+    with panels["climbs"]:
+        _climb_rank_tab(d, state)
+
+
+# ------------------------------------------------------------------------------------------------ climb ranking
+def _climb_rank_tab(d: dict, state: dict):
+    cfg, data = d["cfg"], d["climb_data"]
+    kinds = [k for k in ("Indoor", "Outdoor") if state["scope"] in ("All", k)]
+    section("Climb ranking", f"Every detected climb of at least {cfg.rank_min_len_indoor_m / 1000:g} km indoors or {cfg.rank_min_len_outdoor_m / 1000:g} km outdoors "
+                              "(change in Settings), best first. Click a climb to open it in its activity.")
+
+    @ui.refreshable
+    def tables():
+        by = state["rank_by"]
+        for kind in kinds:
+            ranked = rec_c.rank_climbs(data["climbs"], kind, cfg, by)
+            min_km = rec_c.min_length_m(kind, cfg) / 1000
+            ui.label(f"{kind} climbs (from {min_km:g} km)").classes("text-lg font-semibold mt-2")
+            if not ranked:
+                ui.label(f"No {kind.lower()} climb of {min_km:g} km or more in the downloaded rides.").classes("text-sm text-slate-500")
+                continue
+            rows = [{"id": f"{r['uid']}|{r['climb_id']}", "rank": f"{('🥇', '🥈', '🥉')[r['rank'] - 1]} {r['rank']}" if r["rank"] <= 3 else str(r["rank"]), "date": r["date"],
+                     "name": r["name"], "start": round(r["start_km"], 1), "len": round(r["length_m"] / 1000, 2), "gain": round(r["gain_m"]), "grade": round(r["avg_grade"], 1),
+                     "time": f"{int(r['duration_s'] // 60)}:{int(r['duration_s'] % 60):02d}", "spd": round(r["avg_speed_kmh"], 1), "vam": round(r["vam"]),
+                     "w": round(r["power_w"]) if r["power_w"] else None, "wkg": round(r["w_per_kg"], 2) if r["w_per_kg"] else None,
+                     "src": "measured" if r["power_source"] == "measured" else "estimated (speed & gradient)", "uid": r["uid"], "km": r["start_km"]} for r in ranked]
+            cols = [{"name": k, "label": l, "field": k, "align": "left" if k in ("rank", "date", "name", "src") else "right", "sortable": k not in ("rank", "src")}
+                    for k, l in [("rank", "Rank"), ("date", "Date"), ("name", "Activity"), ("start", "Start (km)"), ("len", "Length (km)"), ("gain", "Gain (m)"), ("grade", "Avg %"),
+                                 ("time", "Time (m:ss)"), ("spd", "km/h"), ("vam", "VAM m/h"), ("w", "Power (W)"), ("wkg", "W/kg"), ("src", "Power source")]]
+            t = ui.table(columns=cols, rows=rows, row_key="id", pagination=10).classes("w-full cursor-pointer").props("flat dense")
+            t.on("rowClick", lambda e: ui.navigate.to(activity_url(e.args[1]["uid"], e.args[1]["km"])))
+
+    with ui.row().classes("items-center gap-4"):
+        ui.toggle(rec_c.RANK_BY, value=state["rank_by"], on_change=lambda e: (state.update(rank_by=e.value), tables.refresh())).props("no-caps dense")
+        ui.label(f"{len(data['climbs'])} climbs found in {data['n_rides']} rides" + (f"; {data['n_missing']} rides have no time-series yet" if data["n_missing"] else "")).classes(
+            "text-sm text-slate-500")
+    tables()
+    with ui.card().classes("w-full shadow-none border bg-slate-100 gap-1"):
+        ui.label("How the ranking works").classes("font-semibold")
+        for t in ("Power (W/kg) is the default: the average power over the climb divided by your weight. It is measured when the ride has a power meter (all indoor rides) "
+                  "and otherwise calculated from the climb's average speed and gradient, your total weight, rolling resistance, CdA and drivetrain efficiency (Settings, "
+                  "physics assumptions). That calculation ignores wind and drafting, so outdoor values are estimates; they are marked as such.",
+                  "VAM (vertical metres per hour) is the alternative. It needs no assumptions, but for the same effort it is higher on steeper climbs, so it favours steep "
+                  "climbs over gentle ones. W/kg compares efforts on different gradients fairly.",
+                  "Both fall as a climb gets longer, so a short climb tends to outrank a long one at the same fitness: compare climbs of similar length."):
+            ui.label("• " + t).classes("text-xs text-slate-600")
+        if not cfg.rider_weight_kg:
+            ui.label("Set your rider weight in Settings to rank by W/kg.").classes("text-amber-700 text-sm")
 
 
 # ------------------------------------------------------------------------------------------------ personal records

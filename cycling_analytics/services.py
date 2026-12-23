@@ -10,6 +10,7 @@ from analytics.power_model import CalibrationError, build_calibration, to_1hz
 from analytics.ride_metrics import indoor_metrics, outdoor_metrics
 from analytics.terrain import prepare_profile
 from analytics.climb_detection import detect_climbs
+from analytics.climb_records import ride_climb_entries
 from config import DB_PATH
 from data.calibration_data import load_indoor, window_bounds
 from data.database import Database
@@ -81,6 +82,40 @@ def ride_outdoor_metrics(db, uid: str, cfg, max_hr) -> dict | None:
     sig = "|".join(str(x) for x in (cfg.asc_thr, cfg.desc_thr, cfg.false_flat_min, cfg.grad_window_m, cfg.elev_smooth_m, cfg.terrain_min_section_m,
                                     cfg.climb_min_len_m, cfg.climb_min_grad, cfg.climb_min_gain_m, cfg.climb_merge_gap_m, round(max_hr or 0)))
     return _cached(db, f"om:{uid}", sig, f)
+
+
+def ride_climb_records(db, uid: str, cfg) -> list[dict]:
+    """Detected climbs of one ride with their measured power (cached per ride; the ranking metrics are derived later from the current settings)."""
+    def f():
+        df = db.load_streams(uid)
+        p = prepare_profile(df, cfg) if df is not None else None
+        if p is None:
+            return []
+        s = to_1hz(df)
+        pw = s["pw"].to_numpy() if s is not None and s["pw"].notna().sum() >= 60 else None
+        return ride_climb_entries(detect_climbs(p, cfg), p, pw)
+    sig = "|".join(str(x) for x in (cfg.asc_thr, cfg.desc_thr, cfg.false_flat_min, cfg.grad_window_m, cfg.elev_smooth_m,
+                                    cfg.climb_min_len_m, cfg.climb_min_grad, cfg.climb_min_gain_m, cfg.climb_merge_gap_m))
+    return _cached(db, f"cl:{uid}", "v1|" + sig, f)
+
+
+def climb_dataset(db, cfg) -> dict:
+    """Every detected climb of the cached rides (duplicates hidden): {'climbs': [entry], 'n_rides': rides analysed, 'n_missing': rides without time-series}."""
+    out = {"climbs": [], "n_rides": 0, "n_missing": 0}
+    for a in sorted(db.all_activities(), key=lambda a: a["start_local"] or ""):
+        if a["duplicate_of"] or not a["start_local"]:
+            continue
+        if not a["has_streams"]:
+            out["n_missing"] += 1
+            continue
+        try:
+            recs = ride_climb_records(db, a["uid"], cfg)
+        except Exception:                                   # one unreadable ride must not hide the others
+            continue
+        out["n_rides"] += 1
+        meta = {"uid": a["uid"], "date": a["start_local"][:10], "name": a["name"] or "Ride", "kind": "Indoor" if a["is_indoor"] else "Outdoor"}
+        out["climbs"] += [{**meta, **r} for r in recs]
+    return out
 
 
 # ---------------------------------------------------------------- derived athlete parameters

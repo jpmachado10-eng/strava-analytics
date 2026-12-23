@@ -35,7 +35,11 @@ Rides in both sources are deduplicated (linked Strava id first, then start time 
   last 30 days), per season (a season is a calendar year unless you set another start month in Settings) and for any custom date range; plus the power
   curve of every season against the all-time curve (watts, W/kg or % of 20 min), a comparison of a chosen period with your records and with the previous
   period (with plain-language findings on where to improve), the shape of the curve per season, and record progression. Records need the power
-  time-series: the page says how many rides are covered and can download them and fetch older history.
+  time-series: the page says how many rides are covered and can download them and fetch older history. The **Climb ranking** tab ranks your detected climbs,
+  indoor (from 1 km) and outdoor (from 2 km) separately (limits adjustable in Settings), by power per kg: measured when the ride has power, otherwise
+  calculated from the climb's average speed and gradient with the physics assumptions (marked as an estimate; wind and drafting are ignored). VAM is
+  available as the alternative ranking but favours steep climbs. Click a climb to open its activity with that climb selected; the activity's climbs table
+  shows each climb's rank.
 - **Activities**: a table of every ride (date, weekday, type, sport, distance, duration, elevation, speeds, HR, power, load, source, time-series cached)
   with search, indoor/outdoor and period filters. Open a ride for its analysis in sub-tabs. Indoor: Intensity profile (Coggan zones from FTP, hard efforts
   flagged), Route profile, Climbs and Terrain & zones (the same terrain and climb analysis as outdoor, with measured power per climb), Zones & stats (NP, IF,

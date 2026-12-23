@@ -72,6 +72,12 @@ async def settings():
                     pws = ui.select([30, 60, 120, 180], value=s.power_smooth_s if s.power_smooth_s in (30, 60, 120, 180) else 60, label="Power smoothing (s)").classes(
                         "w-64").props("outlined dense")
                     min_seg = ui.number("Minimum climb duration for an estimate (s)", value=s.min_segment_s, step=15, format="%g").classes("w-64").props("outlined dense")
+            with ui.card().classes("w-full shadow-none border"):
+                ui.label("Climb ranking (Records)").classes("font-semibold")
+                ui.label("Only detected climbs at least this long are ranked.").classes("text-xs text-slate-500 -mt-2")
+                with ui.row().classes("gap-4"):
+                    rank_in = ui.number("Smallest indoor climb ranked (km)", value=s.rank_min_len_indoor_m / 1000, step=0.1, min=0.1, format="%g").classes("w-64").props("outlined dense")
+                    rank_out = ui.number("Smallest outdoor climb ranked (km)", value=s.rank_min_len_outdoor_m / 1000, step=0.1, min=0.1, format="%g").classes("w-64").props("outlined dense")
         phys = {}
         with panels["physics"]:
             with ui.card().classes("w-full shadow-none border"):
@@ -86,7 +92,8 @@ async def settings():
             d = athlete_settings(s, athlete_profile(db), rider.value, bike.value, ftp.value, max_hr.value)
             d.update({k: float(w.value if w.value is not None else d[k]) for k, w in phys.items()})
             d.update(model=model.value, calibration_days=int(days.value), hr_smooth_s=int(hrs.value), power_smooth_s=int(pws.value),
-                     min_segment_s=int(min_seg.value if min_seg.value is not None else d["min_segment_s"]), season_start_month=int(season.value or 1))
+                     min_segment_s=int(min_seg.value if min_seg.value is not None else d["min_segment_s"]), season_start_month=int(season.value or 1),
+                     rank_min_len_indoor_m=float(rank_in.value or d["rank_min_len_indoor_m"] / 1000) * 1000, rank_min_len_outdoor_m=float(rank_out.value or d["rank_min_len_outdoor_m"] / 1000) * 1000)
             db.save_settings(Settings.from_dict(d))
             ui.notify("Settings saved", type="positive")
         ui.button("Save settings", icon="save", on_click=save).props("no-caps")

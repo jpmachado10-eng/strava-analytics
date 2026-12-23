@@ -126,12 +126,15 @@ async def test_records_page_lists_prs_per_season_and_custom_range(user: User):
     await user.should_see("All-time personal records")
     await user.should_see("Latest records broken")
     await user.should_see("Custom range")
-    assert set(tab_names(user)) == set(["prs", "curve"])
+    assert set(tab_names(user)) == set(["prs", "curve", "climbs"])
     tables = [t for t in user.find(ui.table).elements if t.rows and "dur" in t.rows[0] and "all" in t.rows[0]]
     assert tables and [r["dur"] for r in tables[0].rows] == ["5 s", "15 s", "30 s", "1 min", "2 min", "5 min", "10 min", "15 min", "20 min", "30 min", "45 min", "60 min"]
     user.find(ui.tabs).elements.pop().set_value("curve")
     await until(lambda: any("Power curve" in t for t in titles(user)))
     await user.should_see("Where to improve")
+    user.find(ui.tabs).elements.pop().set_value("climbs")
+    await user.should_see("How the ranking works")
+    await user.should_see("Indoor climbs (from 1 km)")
 
 
 async def test_training_load_page_compares_planned_and_actual(user: User):
