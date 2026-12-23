@@ -27,12 +27,26 @@ Rides in both sources are deduplicated (linked Strava id first, then start time 
 - **Dashboard**: Combined / Indoor / Outdoor views over 30–365 days, organised in sub-tabs: Overview (volume, time split, ride lengths), Fitness & load,
   Indoor performance (power and HR trend, normalized power, efficiency factor and Pw:HR decoupling, best-power curve with critical-power fit, TSS vs IF),
   Intensity zones, Outdoor performance, Terrain & climbing, and Recent rides (sortable, clickable tables).
+- **Training load**: per week, planned (Intervals.icu workouts and races) against actual load and hours with the share of the plan done; per session, each
+  ride next to its planned workout (as planned, replaced by another ride, missed, unplanned) and its load per hour; fitness (CTL), fatigue (ATL) and form
+  (TSB) with a projection that follows the plan to your next race, weekly ramp rate, monotony and strain; and fitness markers (estimated FTP from the
+  best 20 min of the last 42 days, efficiency factor, weekly intensity distribution).
+- **Records**: personal records for 5, 15 and 30 s and 1, 2, 5, 10, 15, 20, 30, 45 and 60 min, as all-time cards (a gold NEW PR badge for records set in the
+  last 30 days), per season (a season is a calendar year unless you set another start month in Settings) and for any custom date range; plus the power
+  curve of every season against the all-time curve (watts, W/kg or % of 20 min), a comparison of a chosen period with your records and with the previous
+  period (with plain-language findings on where to improve), the shape of the curve per season, and record progression. Records need the power
+  time-series: the page says how many rides are covered and can download them and fetch older history.
 - **Activities**: a table of every ride (date, weekday, type, sport, distance, duration, elevation, speeds, HR, power, load, source, time-series cached)
-  with search, indoor/outdoor and period filters. Open a ride for its analysis in sub-tabs. Indoor: Profile & sections (Coggan zones from FTP, hard efforts
-  flagged), Zones & stats (NP, IF, TSS, VI, EF, decoupling, kJ, ride power curve), Time-series. Outdoor: Profile & segments, Climbs, Terrain & zones
-  (including a gradient distribution), Time-series.
-  The **sidebar** on a ride holds the terrain profile and climb-detection parameters (lengths in km). Press **Apply** to re-segment that ride on the fly,
-  **Reset** to go back, or **Save as default** to make them the default for all rides.
+  with search, indoor/outdoor and period filters. Open a ride for its analysis in sub-tabs. Indoor: Intensity profile (Coggan zones from FTP, hard efforts
+  flagged), Route profile, Climbs and Terrain & zones (the same terrain and climb analysis as outdoor, with measured power per climb), Zones & stats (NP, IF,
+  TSS, VI, EF, decoupling, kJ, ride power curve), Time-series. Outdoor: Profile & segments, Climbs, Terrain & zones (including a gradient distribution),
+  Time-series. Selecting a climb cuts it per km: elevation at every km mark and the average gradient of each km (as in a climb profile chart), with time,
+  speed, VAM, HR and measured power per km.
+  The **sidebar** on a ride holds the intensity-section, terrain profile and climb-detection parameters (lengths in km). Press **Apply** to re-segment that
+  ride on the fly, **Reset** to go back, or **Save as default** to make them the default for all rides.
+  The ride name is the one of the activity that was actually done: a generic default ("Morning Ride") or the name of a planned workout loses against the
+  real title from the other source, and a ride that only carries its planned workout's name takes the name of the race scheduled that day. A past planned
+  workout on a day with another ride (for example a race) is not shown in the Calendar as planned.
 - **Power model**: the methodology with plots in sub-tabs: HR lag and averaging window, model comparison and residuals, learned curves and learning curve,
   interval coverage and whether the indoor data covers your outdoor climbs, and the method and its limits.
 - **Settings**: rider weight, **Bike + equipment** (one value, kg), FTP and maximum HR, power-model choice and physics assumptions. FTP and maximum HR are

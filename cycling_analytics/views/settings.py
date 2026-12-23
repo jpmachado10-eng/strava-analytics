@@ -1,4 +1,5 @@
 from __future__ import annotations
+import calendar
 from datetime import datetime, timedelta
 from nicegui import run, ui
 from config import Settings
@@ -47,6 +48,8 @@ async def settings():
                         "outlined dense clearable")
                     ftp = ui.number("FTP (W)", value=s.ftp_w or prof.get("ftp"), step=1, format="%g").classes("w-64").props("outlined dense clearable")
                     max_hr = ui.number("Maximum HR (bpm)", value=s.max_hr or prof.get("max_hr"), step=1, format="%g").classes("w-64").props("outlined dense clearable")
+                    season = ui.select({m: ("January (calendar year)" if m == 1 else calendar.month_name[m]) for m in range(1, 13)}, value=s.season_start_month,
+                                       label="A season starts in").classes("w-64").props("outlined dense")
                 if prof.get("ftp") or prof.get("max_hr"):
                     ui.label(f"Intervals.icu: FTP {prof.get('ftp') or '–'} W, max HR {prof.get('max_hr') or '–'} bpm (read {prof.get('fetched_at', 'never')}). "
                              "Leave the values as they are to keep following Intervals.icu; type a different value to override it.").classes("text-sm text-slate-500")
@@ -83,7 +86,7 @@ async def settings():
             d = athlete_settings(s, athlete_profile(db), rider.value, bike.value, ftp.value, max_hr.value)
             d.update({k: float(w.value if w.value is not None else d[k]) for k, w in phys.items()})
             d.update(model=model.value, calibration_days=int(days.value), hr_smooth_s=int(hrs.value), power_smooth_s=int(pws.value),
-                     min_segment_s=int(min_seg.value if min_seg.value is not None else d["min_segment_s"]))
+                     min_segment_s=int(min_seg.value if min_seg.value is not None else d["min_segment_s"]), season_start_month=int(season.value or 1))
             db.save_settings(Settings.from_dict(d))
             ui.notify("Settings saved", type="positive")
         ui.button("Save settings", icon="save", on_click=save).props("no-caps")

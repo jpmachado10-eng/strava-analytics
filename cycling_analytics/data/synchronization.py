@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from data.connectors.base import MissingCredentials
 from data.connectors.intervals import IntervalsConnector
 from data.connectors.strava import StravaConnector
+from data.naming import apply_display_names
 from data.preprocessing import clean_streams
 
 
@@ -112,7 +113,7 @@ def sync_all(db, settings, days_back: int = 120, prefetch: int = 10) -> dict:
             report["errors"].append(f"{name}: {e}")
     if conns["intervals"].configured():
         try:
-            report["events"] = sync_events(db, conns["intervals"])
+            report["events"] = sync_events(db, conns["intervals"], days_back=days_back)
         except Exception as e:
             report["errors"].append(f"calendar: {e}")
         try:
@@ -120,6 +121,7 @@ def sync_all(db, settings, days_back: int = 120, prefetch: int = 10) -> dict:
         except Exception as e:
             report["errors"].append(f"athlete profile: {e}")
     db.set_duplicates(find_duplicates(db.all_activities()))
+    apply_display_names(db)
     # prefetch streams for the activities shown on the dashboard
     for indoor in (True, False):
         df = db.list_activities(indoor, prefetch)

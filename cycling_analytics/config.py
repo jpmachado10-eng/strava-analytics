@@ -43,6 +43,7 @@ class Settings:
     air_density: float = 1.2
     indoor_min_section_s: float = 90.0     # shorter indoor intensity sections are merged into their longer neighbour
     terrain_min_section_m: float = 200.0   # shorter terrain runs are merged into their longer neighbour
+    season_start_month: int = 1            # 1 = seasons are calendar years; 11 = a season runs from November to October
 
     @classmethod
     def from_dict(cls, d: dict) -> "Settings":

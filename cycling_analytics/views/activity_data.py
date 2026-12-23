@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta
 import pandas as pd
+import numpy as np
 from analytics import power_curve
 from analytics.climb_detection import detect_climbs
 from analytics.indoor_segments import segment_indoor
 from analytics.power_model import estimate_climb, to_1hz
-from analytics.ride_metrics import indoor_metrics, outdoor_metrics
+from analytics.ride_metrics import indoor_metrics, normalized_power, outdoor_metrics
 from analytics.terrain import prepare_profile, terrain_sections
 from data.connectors.intervals import IntervalsConnector
 from data.connectors.strava import StravaConnector
@@ -40,6 +41,25 @@ def list_rows(db, kind: str = "All", days: int | None = None, query: str = "", w
     return rows
 
 
+def _add_measured_power(climbs: list[dict], profile, s, cfg, ftp) -> None:
+    """Measured power over each climb (from the 1 Hz power channel, by the climb's start and end time)."""
+    if s["pw"].notna().sum() < 60:
+        return
+    pw = s["pw"].to_numpy()
+    for c in climbs:
+        t0, t1 = profile["time_s"].iloc[c["start_idx"]], profile["time_s"].iloc[c["end_idx"]]
+        if pd.isna(t0) or pd.isna(t1) or t1 <= t0:
+            continue
+        c["t0"], c["t1"] = float(t0), float(t1)
+        seg = pw[int(round(t0)):int(round(t1)) + 1]
+        if not np.isfinite(seg).any():
+            continue
+        c["avg_power_w"] = float(np.nanmean(seg))
+        c["np_w"] = normalized_power(seg)
+        c["w_per_kg"] = c["avg_power_w"] / cfg.rider_weight_kg if cfg.rider_weight_kg else None
+        c["pct_ftp"] = c["avg_power_w"] / ftp * 100 if ftp else None
+
+
 def load_ride(uid: str, cfg=None) -> dict:
     """`cfg` overrides the saved settings for this view only (sidebar 'Apply'); nothing derived from it is persisted."""
     db = get_db()
@@ -68,14 +88,21 @@ def load_ride(uid: str, cfg=None) -> dict:
     if res["indoor"]:
         if s["pw"].notna().sum() < 60:
             res["note"] = "This indoor ride has no usable power data."
-            return res
-        mm = power_curve.mean_max(s["pw"].to_numpy(), s["hr"].to_numpy())
-        if not ftp and "1200" in mm:
-            ftp, res["ftp"], res["ftp_source"] = round(mm["1200"][0] * 0.95), round(mm["1200"][0] * 0.95), "estimated from this ride's best 20 min"
-        res["metrics"] = indoor_metrics(s, ftp, hrmax)
-        res["mmp"] = mm
-        if ftp:
-            res["prof"], res["secs"] = segment_indoor(s, ftp, int(cfg.indoor_min_section_s))
+        else:
+            mm = power_curve.mean_max(s["pw"].to_numpy(), s["hr"].to_numpy())
+            if not ftp and "1200" in mm:
+                ftp, res["ftp"], res["ftp_source"] = round(mm["1200"][0] * 0.95), round(mm["1200"][0] * 0.95), "estimated from this ride's best 20 min"
+            res["metrics"] = indoor_metrics(s, ftp, hrmax)
+            res["mmp"] = mm
+            if ftp:
+                res["prof"], res["secs"] = segment_indoor(s, ftp, int(cfg.indoor_min_section_s))
+        profile = prepare_profile(streams, cfg)                   # virtual rides have a route too: same terrain and climb analysis, with measured power
+        res["profile"] = profile
+        res["climbs"], res["estimates"], res["cal"], res["cal_error"], res["hr1hz"] = [], {}, None, None, s
+        if profile is not None:
+            climbs = detect_climbs(profile, cfg)
+            _add_measured_power(climbs, profile, s, cfg, ftp)
+            res["climbs"], res["terrain"], res["sections"] = climbs, outdoor_metrics(profile, climbs, hrmax), terrain_sections(profile)
         return res
     profile = prepare_profile(streams, cfg)
     res["profile"] = profile

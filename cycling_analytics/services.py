@@ -13,11 +13,14 @@ from analytics.climb_detection import detect_climbs
 from config import DB_PATH
 from data.calibration_data import load_indoor, window_bounds
 from data.database import Database
+from data.naming import apply_display_names
 
 
 @lru_cache(maxsize=1)
 def get_db() -> Database:
-    return Database(DB_PATH)
+    db = Database(DB_PATH)
+    apply_display_names(db)
+    return db
 
 
 # ---------------------------------------------------------------- calibration cache
@@ -28,7 +31,7 @@ def calibration_for(ref_local: str, cfg):
     db = get_db()
     since, until = window_bounds(ref_local, cfg.calibration_days)
     sig = tuple(a["uid"] for a in db.indoor_with_streams(since, until))
-    key = (ref_local[:16], cfg.calibration_days, cfg.model, cfg.min_segment_s, sig)
+    key = (cfg.calibration_days, cfg.model, cfg.min_segment_s, sig)   # the calibration depends on the rides in the window, not on when it is asked for
     if key not in _CAL:
         c = type(cfg).from_dict(cfg.to_dict())
         try:
@@ -59,7 +62,7 @@ def ride_mmp(db, uid: str) -> dict | None:
         if s is None or s["pw"].notna().sum() < 60:
             return None
         return power_curve.mean_max(s["pw"].to_numpy(), s["hr"].to_numpy())
-    return _cached(db, f"mmp:{uid}", "v1", f)
+    return _cached(db, f"mmp:{uid}", "v2", f)
 
 
 def ride_indoor_metrics(db, uid: str, ftp, max_hr) -> dict | None:
@@ -123,6 +126,27 @@ def effective_max_hr(db, cfg, days: int = 180) -> tuple[float | None, str]:
     if a.empty or a["max_hr"].dropna().empty:
         return None, "unknown"
     return float(a["max_hr"].max()), "highest max HR on record"
+
+
+def power_rides(db, cfg, scope: str = "All") -> dict:
+    """Rides with measured power and their mean-maximal curves (indoor, outdoor or both), for records and power-curve views."""
+    from analytics.records import season_of
+    out = {"rides": [], "n_total": 0, "n_streams": 0, "n_missing": 0}
+    for a in sorted(db.all_activities(), key=lambda a: a["start_local"] or ""):
+        kind = "Indoor" if a["is_indoor"] else "Outdoor"
+        if a["duplicate_of"] or not a["start_local"] or scope not in ("All", kind):
+            continue
+        out["n_total"] += 1
+        if not a["has_streams"]:
+            out["n_missing"] += 1
+            continue
+        out["n_streams"] += 1
+        m = ride_mmp(db, a["uid"])
+        if m:
+            day = a["start_local"][:10]
+            out["rides"].append({"uid": a["uid"], "date": day, "name": a["name"] or "Ride", "kind": kind, "mmp": m, "season": season_of(day, cfg.season_start_month),
+                                 "avg_power": a["avg_power"]})
+    return out
 
 
 def indoor_dataset(db, cfg, days: int = 180) -> dict:

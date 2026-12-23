@@ -26,7 +26,12 @@ def tab_names(user: User) -> list[str]:
 async def until(cond, timeout: float = 5.0):
     """refresh() runs in the background, so poll until the page reflects the change."""
     end = time.monotonic() + timeout
-    while not cond():
+    while True:
+        try:
+            if cond():
+                return
+        except AssertionError:                  # the content is still loading (nothing to find yet)
+            pass
         assert time.monotonic() < end, "page did not update in time"
         await asyncio.sleep(0.05)
 
@@ -85,8 +90,20 @@ async def test_indoor_activity_has_segmented_profile(user: User):
     await user.should_see("Synthetic indoor 1")
     await user.should_see("Sections group consecutive time at a similar intensity")
     await user.should_see("HR drift")
-    assert set(tab_names(user)) == set(["profile", "stats", "ts"])
+    assert set(tab_names(user)) == set(["profile", "route", "climbs", "terrain", "stats", "ts"])
     assert any(e.props.get("label") == "Merge sections shorter than (s)" for e in user.find(ui.number).elements)
+
+
+async def test_short_intensity_sections_can_be_applied(user: User):
+    """Sections shorter than a minute have no normalized power; the table must still render (it used to crash and leave the page empty)."""
+    await user.open(f"/activity?uid={IN}")
+    await user.should_see("HR drift")
+    nums = {e.props.get("label"): e for e in user.find(ui.number).elements}
+    nums["Merge sections shorter than (s)"].set_value(0)                      # no merging at all: many sections under 60 s, which have no normalized power
+    user.find(kind=ui.button, content="Apply").click()
+    await user.should_see("custom segmentation")
+    await until(lambda: any(len(t.rows) > 12 and any(r["np"] is None for r in t.rows) for t in user.find(ui.table).elements if t.rows and "np" in t.rows[0]))
+    await user.should_not_see("could not be shown")
 
 
 async def test_outdoor_activity_has_terrain_climbs_and_a_km_sidebar(user: User):
@@ -102,6 +119,27 @@ async def test_outdoor_activity_has_terrain_climbs_and_a_km_sidebar(user: User):
     user.find(kind=ui.button, content="Apply").click()
     await user.should_see("No climbs meet the current criteria")
     await user.should_see("custom segmentation")
+
+
+async def test_records_page_lists_prs_per_season_and_custom_range(user: User):
+    await user.open("/records")
+    await user.should_see("All-time personal records")
+    await user.should_see("Latest records broken")
+    await user.should_see("Custom range")
+    assert set(tab_names(user)) == set(["prs", "curve"])
+    tables = [t for t in user.find(ui.table).elements if t.rows and "dur" in t.rows[0] and "all" in t.rows[0]]
+    assert tables and [r["dur"] for r in tables[0].rows] == ["5 s", "15 s", "30 s", "1 min", "2 min", "5 min", "10 min", "15 min", "20 min", "30 min", "45 min", "60 min"]
+    user.find(ui.tabs).elements.pop().set_value("curve")
+    await until(lambda: any("Power curve" in t for t in titles(user)))
+    await user.should_see("Where to improve")
+
+
+async def test_training_load_page_compares_planned_and_actual(user: User):
+    await user.open("/load")
+    await user.should_see("Training load")
+    await user.should_see("Week by week")
+    assert set(tab_names(user)) == set(["weekly", "sessions", "form", "markers"])
+    assert any("Planned against actual per week (load)" in t for t in titles(user))
 
 
 async def test_power_model_page_has_methodology_plots(user: User):

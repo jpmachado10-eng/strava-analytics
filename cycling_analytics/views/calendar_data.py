@@ -69,6 +69,8 @@ def build_month(activities: list[dict], events: list[dict], first: date, today: 
             continue
         if e["category"] == PLANNED and e.get("paired_activity") in done:
             continue                                  # a planned workout that was ridden shows as the ride itself
+        if e["category"] == PLANNED and _day(e["start_local"]) < today and days[_day(e["start_local"])]["rides"]:
+            continue                                  # a past planned workout on a day with other rides was replaced by what was actually done (for example a race)
         days[_day(e["start_local"])]["events"].append(e)
     ctl = fitness.set_index(fitness["date"].dt.date) if fitness is not None and not fitness.empty else None
     summaries = []

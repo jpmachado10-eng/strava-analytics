@@ -7,7 +7,8 @@ from nicegui import run, ui
 from data.synchronization import sync_all
 from services import get_db
 
-NAV = [("Calendar", "/"), ("Dashboard", "/dashboard"), ("Activities", "/activity"), ("Power model", "/power-model"), ("Settings", "/settings")]
+NAV = [("Calendar", "/"), ("Dashboard", "/dashboard"), ("Training load", "/load"), ("Activities", "/activity"), ("Records", "/records"), ("Power model", "/power-model"),
+       ("Settings", "/settings")]
 
 
 @contextmanager

@@ -30,3 +30,23 @@ def test_long_flat_splits_climbs(cfg):
 def test_no_climbs_on_flat_or_empty(cfg):
     assert detect_climbs(prepare_profile(make_streams([(4000, 0, 8)]), cfg), cfg) == []
     assert detect_climbs(None, cfg) == []
+
+
+def test_climb_is_split_per_km_with_average_gradient(cfg):
+    from analytics.climb_detection import climb_splits
+    import numpy as np
+    st = make_streams([(1000, 0, 8), (1000, 4, 4), (1000, 8, 4), (700, 6, 4), (1000, 0, 8)], hr=150)
+    st["watts"] = 200.0
+    p = prepare_profile(st, cfg)
+    c = detect_climbs(p, cfg)[0]
+    sp = climb_splits(p, c, pw=st["watts"].to_numpy())
+    assert [s["km"] for s in sp] == [1, 2, 3] and abs(sum(s["length_m"] for s in sp) - c["length_m"]) < 1e-6   # 2.7 km: two full km and a shorter last piece
+    assert [round(s["avg_grade"]) for s in sp[:2]] == [4, 8] and sp[0]["start_km"] == 0 and sp[1]["start_elev"] == sp[0]["end_elev"]
+    assert all(s["avg_power"] == 200 and s["avg_hr"] == 150 and s["duration_s"] > 0 for s in sp) and np.isclose(sp[-1]["end_km"], c["length_m"] / 1000)
+
+
+def test_tiny_tail_is_merged_into_the_previous_km(cfg):
+    from analytics.climb_detection import climb_splits
+    p = prepare_profile(make_streams([(3000, 5, 5)]), cfg)
+    assert [round(s["length_m"]) for s in climb_splits(p, {"start_idx": 0, "end_idx": 205})] == [1000, 1050]      # a 50 m tail joins the previous km
+    assert [round(s["length_m"]) for s in climb_splits(p, {"start_idx": 0, "end_idx": 220})] == [1000, 1000, 200]  # a 200 m tail stays its own piece

@@ -53,3 +53,36 @@ def detect_climbs(p: pd.DataFrame, cfg: Settings) -> list[dict]:
             "est_power_w": None, "est_w_per_kg": None, "power_interval": None,
         })
     return out
+
+
+def climb_splits(p: pd.DataFrame, c: dict, split_m: float = 1000.0, min_tail_m: float = 100.0, pw=None) -> list[dict]:
+    """A climb cut into consecutive `split_m` pieces (the last one may be shorter; a tail under `min_tail_m` is merged into the piece before it),
+    each with its elevation, average gradient and how the rider did. `pw` is the 1 Hz power series (index = elapsed second) when power was measured."""
+    d, alt = p["dist_m"].to_numpy(), p["alt_s"].to_numpy()
+    d0, d1 = float(d[c["start_idx"]]), float(d[c["end_idx"]])
+    edges = list(np.arange(d0, d1, split_m)) + [d1]
+    if len(edges) > 2 and edges[-1] - edges[-2] < min_tail_m:
+        del edges[-2]
+    t = p["time_s"].to_numpy() if "time_s" in p else None
+    tok = t is not None and np.isfinite(t).sum() > 1
+    hr = p["hr"].to_numpy() if "hr" in p else None
+    out = []
+    for k, (a, b) in enumerate(zip(edges[:-1], edges[1:]), start=1):
+        e0, e1 = float(np.interp(a, d, alt)), float(np.interp(b, d, alt))
+        length = b - a
+        row = {"km": k, "start_km": (a - d0) / 1000, "end_km": (b - d0) / 1000, "length_m": length, "start_elev": e0, "end_elev": e1, "gain_m": e1 - e0,
+               "avg_grade": (e1 - e0) / length * 100 if length else 0.0, "duration_s": None, "speed_kmh": None, "vam": None, "avg_hr": None, "avg_power": None}
+        sel = (d >= a) & (d <= b)
+        if hr is not None and np.isfinite(hr[sel]).any():
+            row["avg_hr"] = float(np.nanmean(hr[sel]))
+        if tok:
+            ok = np.isfinite(t)
+            t0, t1 = float(np.interp(a, d[ok], t[ok])), float(np.interp(b, d[ok], t[ok]))
+            if t1 > t0:
+                row["duration_s"], row["speed_kmh"] = t1 - t0, length / (t1 - t0) * 3.6
+                row["vam"] = (e1 - e0) / (t1 - t0) * 3600
+                if pw is not None:
+                    seg = np.asarray(pw)[int(round(t0)):int(round(t1)) + 1]
+                    row["avg_power"] = float(np.nanmean(seg)) if np.isfinite(seg).any() else None
+        out.append(row)
+    return out

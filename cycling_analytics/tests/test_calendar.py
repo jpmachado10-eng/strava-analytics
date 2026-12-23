@@ -32,6 +32,16 @@ def test_calendar_places_rides_and_planned_events_and_summarises_weeks():
     assert m["totals"]["rides"] == 2 and m["totals"]["planned"] == 2
 
 
+def test_past_planned_workout_replaced_by_another_ride_is_not_shown():
+    today = date(2026, 12, 23)
+    race = ride("race", "2026-12-22", is_indoor=1, name="Italia Cup")
+    events = [event("plan", "2026-12-22"), event("missed", "2026-12-21"), event("next", "2026-12-24")]
+    days = build_month([race], events, date(2026, 12, 1), today)["days"]
+    assert [e["uid"] for e in days[date(2026, 12, 22)]["events"]] == []                 # the race was ridden instead of the planned session
+    assert [e["uid"] for e in days[date(2026, 12, 21)]["events"]] == ["missed"]         # no ride that day: still shown as planned
+    assert [e["uid"] for e in days[date(2026, 12, 24)]["events"]] == ["next"]
+
+
 def test_week_summary_reports_fitness_up_to_today():
     days = pd.date_range("2026-11-01", "2026-12-20")
     fc = pd.DataFrame({"date": days, "ctl": range(len(days)), "atl": 0.0, "tsb": 1.0})

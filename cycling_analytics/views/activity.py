@@ -1,5 +1,6 @@
 from __future__ import annotations
 from nicegui import run, ui
+from analytics.climb_detection import climb_splits
 from analytics.power_model import KIND_LABEL, estimate_blocks, similar_efforts
 from analytics.ride_metrics import HR_ZONES, POWER_ZONES
 from config import Settings
@@ -8,7 +9,7 @@ from views.activity_data import list_rows, load_ride
 from views.kit import activity_url, chart, duration, fmt, frame, kpi, row, section, tab_set
 from visualization import dashboard_charts as dc
 from visualization.activity_charts import gradient_distribution, ride_power_curve, timeseries_figure
-from visualization.elevation_profile import elevation_figure
+from visualization.elevation_profile import climb_km_figure, elevation_figure
 from visualization.power_charts import calibration_figure, climb_hr_figure
 
 HMM = "v => v ? Math.floor(v / 3600) + ':' + String(Math.floor(v % 3600 / 60)).padStart(2, '0') : ''"   # seconds -> h:mm (client side, keeps sorting numeric)
@@ -28,6 +29,11 @@ INDOOR_FIELDS = [("indoor_min_section_s", "Merge sections shorter than", "s", 1,
 
 def _mmss(s):
     return f"{int(s // 60)}:{int(s % 60):02d}"
+
+
+def _rnd(v, nd: int | None = 0):
+    """Rounded number for a table cell; None for missing values (a DataFrame turns None into NaN, which cannot be rounded or shown)."""
+    return None if v is None or v != v else (round(v) if nd == 0 else round(v, nd))
 
 
 # ------------------------------------------------------------------------------------------------ list
@@ -72,9 +78,9 @@ def _sidebar(drawer, indoor: bool, db, state: dict, body):
     """Segmentation controls for this ride. 'Apply' re-segments only this view; 'Save as default' writes them to Settings."""
     holder = {"saved": db.load_settings()}
     inputs: dict[str, tuple] = {}
-    groups = ([("Intensity sections", INDOOR_FIELDS, "Consecutive time at a similar intensity (Coggan zone) is grouped into one section; shorter runs are merged into a neighbour.")] if indoor else
-              [("Terrain profile", TERRAIN_FIELDS, "How the gradient is measured and when a stretch counts as ascending, flat or descending."),
-               ("Climb detection", CLIMB_FIELDS, "What qualifies as a climb. Elevation gain is vertical, so it stays in metres.")])
+    groups = ([("Intensity sections", INDOOR_FIELDS, "Consecutive time at a similar intensity (Coggan zone) is grouped into one section; shorter runs are merged into a neighbour.")] if indoor else []) + [
+        ("Terrain profile", TERRAIN_FIELDS, "How the gradient is measured and when a stretch counts as ascending, flat or descending."),
+        ("Climb detection", CLIMB_FIELDS, "What qualifies as a climb. Elevation gain is vertical, so it stays in metres.")]
 
     def values() -> dict:
         d = holder["saved"].to_dict()
@@ -85,7 +91,7 @@ def _sidebar(drawer, indoor: bool, db, state: dict, body):
 
     def apply():
         d = values()
-        if not indoor and not (d["desc_thr"] < d["false_flat_min"] <= d["asc_thr"]):
+        if not (d["desc_thr"] < d["false_flat_min"] <= d["asc_thr"]):
             ui.notify("Thresholds must satisfy: descending < false flat ≤ ascending", type="negative")
             return
         state["cfg"] = Settings.from_dict(d)
@@ -108,7 +114,7 @@ def _sidebar(drawer, indoor: bool, db, state: dict, body):
         body.refresh()
 
     with drawer:
-        ui.label("Segments" if indoor else "Segments & climbs").classes("text-lg font-bold")
+        ui.label("Segments & climbs").classes("text-lg font-bold")
         ui.label("Change the values and press Apply to re-segment this ride. They only apply to this view until you save them as the default.").classes("text-xs text-slate-500")
         with ui.row().classes("w-full gap-2 mt-1"):
             ui.button("Apply", icon="check", on_click=apply).props("no-caps unelevated color=primary").classes("flex-1")
@@ -130,7 +136,7 @@ def _sidebar(drawer, indoor: bool, db, state: dict, body):
 async def activity(uid: str = ""):
     db = get_db()
     act = db.get_activity(uid) if uid else None
-    with frame("Activities", sidebar=(("Segments" if act["is_indoor"] else "Segments & climbs") if act else False)) as drawer:
+    with frame("Activities", sidebar="Segments & climbs" if act else False) as drawer:
         if act is None:
             _picker(db)
             return
@@ -140,7 +146,12 @@ async def activity(uid: str = ""):
         @ui.refreshable
         async def body():
             spinner = ui.spinner(size="lg")
-            d = await run.io_bound(load_ride, uid, state["cfg"])
+            try:
+                d = await run.io_bound(load_ride, uid, state["cfg"])
+            except Exception as e:
+                spinner.delete()
+                ui.label(f"This ride could not be analysed: {type(e).__name__}: {e}").classes("bg-red-50 border rounded p-3 text-red-800 w-full")
+                return
             spinner.delete()
             _header(d)
             if d.get("note"):
@@ -148,7 +159,10 @@ async def activity(uid: str = ""):
             if d["streams"] is None:
                 ui.label("No time-series cached for this ride, so charts are unavailable.").classes("text-slate-600")
                 return
-            (_indoor if d["indoor"] else _outdoor)(d, state)
+            try:
+                (_indoor if d["indoor"] else _outdoor)(d, state)
+            except Exception as e:                      # a rendering problem must not leave a half-built page
+                ui.label(f"Part of this analysis could not be shown: {type(e).__name__}: {e}").classes("bg-red-50 border rounded p-3 text-red-800 w-full")
         _sidebar(drawer, bool(act["is_indoor"]), db, state, body)
         await body()
 
@@ -164,7 +178,7 @@ def _header(d):
     with row():
         kpi("Distance", f"{(a['distance_m'] or 0) / 1000:.1f} km")
         kpi("Moving time", duration(a["duration_s"]))
-        if not d["indoor"]:
+        if not d["indoor"] or a["elevation_gain_m"]:
             kpi("Elevation gain", f"{a['elevation_gain_m'] or 0:.0f} m")
         if a["avg_speed_ms"]:
             kpi("Avg speed", f"{a['avg_speed_ms'] * 3.6:.1f} km/h", f"max {a['max_speed_ms'] * 3.6:.0f} km/h" if a["max_speed_ms"] else None)
@@ -179,10 +193,19 @@ def _header(d):
 def _indoor(d, state):
     m, secs, prof, cfg = d.get("metrics"), d.get("secs"), d.get("prof"), d["cfg"]
     sel = {"sec": None}
-    panels = tab_set([("profile", "Profile & sections", "bolt"), ("stats", "Zones & stats", "insights"), ("ts", "Time-series", "show_chart")], state)
+    panels = tab_set([("profile", "Intensity profile", "bolt"), ("route", "Route profile", "terrain"), ("climbs", "Climbs", "trending_up"),
+                      ("terrain", "Terrain & zones", "landscape"), ("stats", "Zones & stats", "insights"), ("ts", "Time-series", "show_chart")], state)
+    missing = "This ride has no usable distance/elevation data, so the route and climbs are unavailable."
+    for name, build in (("route", _profile_tab), ("climbs", _climbs_tab), ("terrain", _terrain_stats)):
+        with panels[name]:
+            if d.get("profile") is None:
+                ui.label(missing).classes("text-amber-700")
+            else:
+                build(d)
     with panels["profile"]:
         if secs is None:
-            ui.label("Set your FTP in Settings (or ride more indoors so it can be estimated) to segment this ride by intensity.").classes("text-slate-600")
+            ui.label("Set your FTP in Settings (or ride more indoors so it can be estimated) to segment this ride by intensity." if m else
+                     "No usable power data, so the ride cannot be segmented by intensity.").classes("text-slate-600")
         else:
             ui.label(f"Sections group consecutive time at a similar intensity (Coggan zones from FTP {d['ftp']:.0f} W, {d['ftp_source']}); "
                      f"runs shorter than {cfg.indoor_min_section_s:.0f} s are merged (sidebar). Hard efforts (Z4+ for 3+ min) are numbered on the chart.").classes("text-sm text-slate-500")
@@ -191,10 +214,9 @@ def _indoor(d, state):
             def fig():
                 chart(dc.indoor_profile(prof, secs, sel["sec"]), 1)
             fig()
-            rows = [{"n": int(s.section), "zone": s.zone_name, "start": _mmss(s.start_s), "dur": _mmss(s.duration_s), "p": round(s.avg_power or 0),
-                     "np": round(s.np) if s.np else None, "pct": round(s.pct_ftp) if s.pct_ftp else None, "hr": round(s.avg_hr) if s.avg_hr else None,
-                     "drift": round(s.hr_drift, 1) if s.hr_drift is not None else None, "cad": round(s.avg_cadence) if s.avg_cadence else None,
-                     "ef": round(s.ef, 2) if s.ef else None, "kj": round(s.kj), "effort": "★ effort" if s.effort else ""} for s in secs.itertuples()]
+            rows = [{"n": int(s.section), "zone": s.zone_name, "start": _mmss(s.start_s), "dur": _mmss(s.duration_s), "p": _rnd(s.avg_power),
+                     "np": _rnd(s.np), "pct": _rnd(s.pct_ftp), "hr": _rnd(s.avg_hr), "drift": _rnd(s.hr_drift, 1), "cad": _rnd(s.avg_cadence),
+                     "ef": _rnd(s.ef, 2), "kj": _rnd(s.kj), "effort": "★ effort" if s.effort else ""} for s in secs.itertuples()]
             cols = [{"name": k, "label": l, "field": k, "align": "left" if k in ("zone", "start", "dur", "effort") else "right", "sortable": True}
                     for k, l in [("n", "#"), ("zone", "Zone"), ("start", "Start"), ("dur", "Duration"), ("p", "Avg W"), ("np", "NP W"), ("pct", "% FTP"),
                                  ("hr", "Avg HR"), ("drift", "HR drift (bpm)"), ("cad", "Cadence"), ("ef", "EF (W/bpm)"), ("kj", "kJ"), ("effort", "")]]
@@ -256,16 +278,23 @@ def _outdoor(d, state):
             ui.label("No heart-rate data.").classes("text-slate-600")
 
 
+def _overlays(profile) -> dict:
+    opts = {"hr": "Heart rate", "speed_kmh": "Speed", "none": "None"}
+    return {"watts": "Power (measured)", **opts} if "watts" in profile and profile["watts"].notna().any() else opts
+
+
 def _profile_tab(d):
     cfg, profile, climbs, secs = d["cfg"], d["profile"], d.get("climbs", []), d.get("sections", [])
-    sel, ov = {"sec": None}, {"v": "hr"}
+    opts = _overlays(profile)
+    first = next(iter(opts))
+    sel, ov = {"sec": None}, {"v": first}
 
     @ui.refreshable
     def fig():
         chart(elevation_figure(profile, climbs, None, None if ov["v"] == "none" else ov["v"], sel["sec"]), 1)
     with ui.row().classes("items-center gap-3"):
         ui.label("Overlay").classes("text-sm text-slate-500")
-        ui.toggle({"hr": "Heart rate", "speed_kmh": "Speed", "none": "None"}, value="hr", on_change=lambda e: (ov.update(v=e.value), fig.refresh())).props("no-caps dense")
+        ui.toggle(opts, value=first, on_change=lambda e: (ov.update(v=e.value), fig.refresh())).props("no-caps dense")
     fig()
     ui.label(f"Gradient window {cfg.grad_window_m / 1000:g} km, elevation smoothing {cfg.elev_smooth_m / 1000:g} km, terrain sections shorter than "
              f"{cfg.terrain_min_section_m / 1000:g} km merged. Change them in the sidebar.").classes("text-xs text-slate-500")
@@ -286,7 +315,7 @@ def _climbs_tab(d):
 
     @ui.refreshable
     def fig():
-        chart(elevation_figure(profile, climbs, state["sel"], "hr"), 1)
+        chart(elevation_figure(profile, climbs, state["sel"], "watts" if "watts" in _overlays(profile) else "hr"), 1)
     fig()
     _climbs(d, state, fig)
 
@@ -324,17 +353,21 @@ def _climbs(d, state, fig):
         ui.label("No outdoor power estimate: " + e.reason + (f" Try a longer calibration window ({e.suggest_days} days) in Settings." if e.suggest_days else "")
                  + " The Power model page can download indoor data.").classes("bg-amber-50 border rounded p-2 text-amber-800 w-full")
     rows = []
+    measured = d["indoor"]
     for c in climbs:
         e = est.get(c["climb_id"])
         ok = e and e["status"] == "estimated"
         rows.append({"id": c["climb_id"], "from": round(c["start_km"], 2), "len": round(c["length_m"] / 1000, 2), "gain": round(c["gain_m"]), "grade": round(c["avg_grade"], 1),
                      "maxg": round(c["max_grade"], 1), "dur": round(c["duration_s"] / 60, 1) if c["duration_s"] else None, "spd": round(c["avg_speed_kmh"], 1) if c["avg_speed_kmh"] else None,
                      "hr": round(c["avg_hr"]) if c["avg_hr"] else None, "vam": round(c["gain_m"] / c["duration_s"] * 3600) if c["duration_s"] else None,
+                     "pw": _rnd(c.get("avg_power_w")), "np": _rnd(c.get("np_w")), "wkg": _rnd(c.get("w_per_kg"), 2), "pct": _rnd(c.get("pct_ftp")),
                      "est": (f"{e['est_w']:.0f} ({e['lo']:.0f}–{e['hi']:.0f})" if e.get("lo") is not None else f"{e['est_w']:.0f}") if ok else "–",
                      "rel": e["reliability"] if ok else ("no estimate" if e else "–")})
+    tail = ([("pw", "Avg W (measured)"), ("np", "NP W"), ("wkg", "W/kg"), ("pct", "% FTP")] if measured else
+            [("est", "Est. W (model, 80% indoor interval)"), ("rel", "Reliability")])
     cols = [{"name": k, "label": l, "field": k, "align": "right", "sortable": True} for k, l in
             [("id", "#"), ("from", "Start (km)"), ("len", "Length (km)"), ("gain", "Gain (m)"), ("grade", "Avg %"), ("maxg", "Max %"), ("dur", "Min"), ("spd", "km/h"), ("hr", "Avg HR"),
-             ("vam", "VAM m/h"), ("est", "Est. W (model, 80% indoor interval)"), ("rel", "Reliability")]]
+             ("vam", "VAM m/h"), *tail]]
 
     @ui.refreshable
     def panel():
@@ -347,8 +380,31 @@ def _climbs(d, state, fig):
         panel.refresh()
     t = ui.table(columns=cols, rows=rows, row_key="id", selection="single", pagination=12).classes("w-full").props("flat dense")
     t.on_select(pick)
-    ui.label("Select a climb for details. Power in this table is a model estimate (no outdoor power meter data), never a measurement.").classes("text-xs text-slate-500")
+    ui.label("Select a climb for details, including every km with its average gradient. " + (
+        "Power on this indoor ride is measured." if measured else "Power in this table is a model estimate (no outdoor power meter data), never a measurement.")).classes(
+        "text-xs text-slate-500")
     panel()
+
+
+def _climb_splits(d, c) -> list[dict]:
+    pw = d["hr1hz"]["pw"].to_numpy() if d["indoor"] and d.get("hr1hz") is not None else None
+    return climb_splits(d["profile"], c, pw=pw)
+
+
+def _climb_km_section(d, c):
+    """The climb cut per km (average gradient, elevation, time, heart rate and measured power of each km)."""
+    splits = _climb_splits(d, c)
+    if not splits:
+        return
+    section("Per kilometre", "Each km of the climb is coloured by its average gradient; the strip underneath lists the gradients.")
+    chart(climb_km_figure(d["profile"], c, splits), 1)
+    rows = [{"km": f"{s['start_km']:.0f}–{s['end_km']:.1f}" if s["length_m"] < 999 else f"{s['start_km']:.0f}–{s['end_km']:.0f}", "len": round(s["length_m"] / 1000, 2),
+             "from": round(s["start_elev"]), "to": round(s["end_elev"]), "gain": round(s["gain_m"]), "grade": round(s["avg_grade"], 1),
+             "time": _mmss(s["duration_s"]) if s["duration_s"] else None, "spd": _rnd(s["speed_kmh"], 1), "vam": _rnd(s["vam"]), "hr": _rnd(s["avg_hr"]), "pw": _rnd(s["avg_power"])}
+            for s in splits]
+    cols = [("km", "Km of the climb"), ("len", "Length (km)"), ("from", "Start elev. (m)"), ("to", "End elev. (m)"), ("gain", "Gain (m)"), ("grade", "Avg gradient (%)"),
+            ("time", "Time (m:ss)"), ("spd", "km/h"), ("vam", "VAM m/h"), ("hr", "Avg HR")] + ([("pw", "Avg W")] if d["indoor"] and any(r["pw"] for r in rows) else [])
+    ui.table(columns=[{"name": k, "label": l, "field": k, "align": "left" if k == "km" else "right"} for k, l in cols], rows=rows).classes("w-full").props("flat dense")
 
 
 def _climb_panel(d, c):
@@ -359,6 +415,9 @@ def _climb_panel(d, c):
     items = {"Duration": f"{int(dur // 60)} min {int(dur % 60):02d} s" if dur else "–", "Elevation gain": f"{c['gain_m']:.0f} m",
              "Average HR": f"{c['avg_hr']:.0f} bpm" if c["avg_hr"] else "–", "Average speed": f"{c['avg_speed_kmh']:.1f} km/h" if c["avg_speed_kmh"] else "–",
              "VAM": f"{c['gain_m'] / dur * 3600:.0f} m/h" if dur else "–"}
+    if c.get("avg_power_w") is not None:
+        items.update({"Average power (measured)": f"{c['avg_power_w']:.0f} W", "Normalized power": fmt(c.get("np_w"), 0, " W"),
+                      "Power per kg": f"{c['w_per_kg']:.2f} W/kg" if c.get("w_per_kg") else "set rider weight in Settings", "% of FTP": fmt(c.get("pct_ftp"), 0, " %")})
     if e and e["status"] == "estimated":
         ph = e["physics"]
         items.update({"Estimated power (model)": f"{e['est_w']:.0f} W", "Estimated W/kg": f"{e['w_per_kg']:.2f}" if e["w_per_kg"] else "set rider weight in Settings",
@@ -373,6 +432,7 @@ def _climb_panel(d, c):
     with row():
         for k, v in items.items():
             kpi(k, v)
+    _climb_km_section(d, c)
     if not e:
         return
     if e["status"] == "no_estimate":

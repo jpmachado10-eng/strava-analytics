@@ -41,7 +41,12 @@ async def power_model():
         @ui.refreshable
         async def content():
             sp = ui.spinner(size="lg")
-            d = await run.io_bound(_compute)
+            try:
+                d = await run.io_bound(_compute)
+            except Exception as e:                      # show the cause instead of an endless spinner
+                sp.delete()
+                ui.label(f"The power model could not be built: {type(e).__name__}: {e}").classes("bg-red-50 border rounded p-3 text-red-800 w-full")
+                return
             sp.delete()
             cfg, state_ = d["cfg"], d["state"]
             with ui.row().classes("items-center gap-4"):
